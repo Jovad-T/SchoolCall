@@ -3649,13 +3649,18 @@ ${joinedStrings}
 
     const isGemini = (schoolConfig as any).aiProvider !== 'groq';
     if (!isGemini && !(schoolConfig as any).groqApiKey) {
-      alert(`❌ [API 키 필요] 관리자 모드에 Groq API 키를 입력해주세요.`);
+      setRiroStatus({ type: 'error', message: '❌ [API 키 필요] 관리자 설정에서 Groq API 키를 입력해주세요.' });
       e.target.value = '';
       return;
     }
 
+    const targetYear = (adminDateKey && adminDateKey.length >= 6) ? adminDateKey.substring(0, 4) : String(currentTime.getFullYear());
+    const targetMonth = (adminDateKey && adminDateKey.length >= 6) ? adminDateKey.substring(4, 6) : String(currentTime.getMonth() + 1).padStart(2, '0');
+    const fallbackSlotLabel = riroTargetMealType === 'dinner' ? '석식(dinner)' : '중식(lunch)';
+
     setMealFileName(file.name);
     setIsNeisLoading(true);
+    setRiroStatus({ type: 'info', message: `⏳ [${file.name}] 식단표 이미지/PDF를 AI로 분석 중입니다... (기준월: ${targetYear}년 ${Number(targetMonth)}월)` });
 
     try {
       const base64Data = await new Promise<string>((resolve, reject) => {
@@ -3666,47 +3671,73 @@ ${joinedStrings}
       });
 
       const promptText = `
-너는 대한민국 학교 급식 식단표 전문 OCR 분석기야.
-첨부된 문서에서 **모든 날짜(문서에 있는 한 달 치 전체)**의 '중식'과 '석식' 메뉴를 모조리 추출해줘.
-현재 연도/월은 ${currentTime.getFullYear()}년 ${currentTime.getMonth() + 1}월이야.
+너는 대한민국 학교 급식 식단표(리로스쿨 달력 스크린샷 포함) 전문 OCR 분석기야.
+첨부된 이미지/문서에서 해당 월의 모든 날짜 급식 메뉴를 빠짐없이 추출해줘.
+문서에 연도/월이 안 보이면 기준 연월은 ${targetYear}년 ${Number(targetMonth)}월로 간주해.
 
 [엄격한 추출 규칙]
-1. 날짜를 파악하여 "YYYYMMDD" (예: "20260828") 형태를 키(key)로 사용할 것.
-2. (1.5.6) 같은 알레르기 유발물질 번호 괄호는 전부 제거할 것.
-3. 칼로리 및 영양 정보 제외, 오직 음식 명칭만 추출.
-4. 빈 배열은 []
-5. 마크다운 없이 순수 JSON 포맷으로 응답할 것.
+1. 날짜 키는 반드시 "YYYYMMDD" 8자리(예: "${targetYear}${targetMonth}01")로 작성할 것.
+2. 달력 맨 윗줄의 전달 회색 날짜(예: 29, 30)와 맨 아랫줄의 다음달 회색 날짜(예: 1, 2)는 절대 포함하지 말 것.
+3. 칸이 좁아 두 줄로 나뉜 메뉴명(예: "화덕고르곤졸라갈릭피" + "자", "굽네 고추바사삭 돈카" + "츠")은 반드시 하나의 메뉴명으로 이어붙일 것.
+4. 상단에 선택된 탭(예: 파란색으로 강조된 "중식" 또는 "석식")을 확인해 해당 슬롯에 넣을 것. 구분 표기가 전혀 없으면 기본 슬롯은 ${fallbackSlotLabel}에 넣을 것.
+5. (1.5.6) 같은 알레르기 번호, 원문자, kcal/영양정보, "크리스마스" 같은 공휴일 표기는 제외하고 음식 이름만 배열로 추출할 것.
+6. 이미지에 없는 식단 종류는 빈 배열 []로 둘 것.
+7. 마크다운 코드블록 없이 순수 JSON 객체만 응답할 것.
 형식 예시:
 {
-  "20260827": { "lunch": ["메뉴1", "메뉴2"], "dinner": [] },
-  "20260828": { "lunch": ["메뉴1", "메뉴2"], "dinner": ["메뉴3"] }
+  "${targetYear}${targetMonth}01": { "lunch": ["녹차밥", "부대찌개"], "dinner": [] },
+  "${targetYear}${targetMonth}02": { "lunch": ["백미밥", "짜장면"], "dinner": [] }
 }
 `;
 
-      const rawText = await callUnifiedAi(promptText, base64Data, file.type || 'image/jpeg', true);
+      const rawText = await callUnifiedAi(promptText, base64Data, file.type || 'image/png', true);
       const jsonMatch = rawText.match(/\{[\s\S]*\}/);
-      if (!jsonMatch) throw new Error('JSON 변환 실패');
+      if (!jsonMatch) throw new Error('AI 응답에서 JSON 데이터를 찾지 못했습니다.');
 
       const parsed = JSON.parse(jsonMatch[0]);
-      const newMeals = { ...tempMeals };
-      
-      let count = 0;
-      for (const dateKey in parsed) {
-        newMeals[dateKey] = {
-          lunch: (parsed[dateKey].lunch && parsed[dateKey].lunch.length > 0 ? parsed[dateKey].lunch : ['급식 없음'])
-            .map((item: string) => item.replace(/\s*\([\d\.,\s]+\)/g, '').trim()),
-          dinner: (parsed[dateKey].dinner && parsed[dateKey].dinner.length > 0 ? parsed[dateKey].dinner : ['급식 없음'])
-            .map((item: string) => item.replace(/\s*\([\d\.,\s]+\)/g, '').trim())
-        };
-        count++;
+      const cleanedMap: Record<string, { lunch?: string[]; dinner?: string[] }> = {};
+      const cleanList = (arr: any): string[] => {
+        if (!Array.isArray(arr)) return [];
+        return arr
+          .map((item: any) => String(item || "")
+            .replace(/\s*\([\d.,\s]+\)/g, '')
+            .replace(/[①-⑳]/g, '')
+            .replace(/\d+(\.\d+)?\s*(kcal|Kcal|KCAL)/gi, '')
+            .trim())
+          .filter(Boolean);
+      };
+
+      let hasAnyLunch = false;
+      let hasAnyDinner = false;
+
+      for (const rawKey of Object.keys(parsed || {})) {
+        const digits = rawKey.replace(/\D/g, '');
+        let normalizedKey = '';
+        if (digits.length === 8) {
+          normalizedKey = digits;
+        } else if (digits.length === 1 || digits.length === 2) {
+          normalizedKey = `${targetYear}${targetMonth}${digits.padStart(2, '0')}`;
+        } else {
+          continue;
+        }
+        const entry = parsed[rawKey] || {};
+        const lunchArr = cleanList(entry.lunch);
+        const dinnerArr = cleanList(entry.dinner);
+        if (lunchArr.length === 0 && dinnerArr.length === 0) continue;
+        if (lunchArr.length > 0) hasAnyLunch = true;
+        if (dinnerArr.length > 0) hasAnyDinner = true;
+        cleanedMap[normalizedKey] = { lunch: lunchArr, dinner: dinnerArr };
       }
 
-      setTempMeals(newMeals);
-      alert(`✅ [${file.name}] 자동화 인식 성공!\n총 ${count}일 치 식단 데이터가 달력에 자동 등록되었습니다.`);
+      const detectedMode: 'lunch' | 'dinner' | 'both' =
+        hasAnyLunch && !hasAnyDinner ? 'lunch' : (!hasAnyLunch && hasAnyDinner ? 'dinner' : 'both');
 
+      if (!applyExtractedRiroMeals(cleanedMap, detectedMode, `파일 OCR(${file.name})`)) {
+        throw new Error('이미지에서 유효한 급식 메뉴를 추출하지 못했습니다.');
+      }
     } catch (err: any) {
-      console.log("Fetch error:", err.message);
-      alert(`❌ 식단표 인식 실패: ${err.message}`);
+      console.error("Meal file OCR error:", err);
+      setRiroStatus({ type: 'error', message: `❌ 식단표 이미지 인식 실패: ${err?.message || 'AI 응답 오류'}` });
     } finally {
       setIsNeisLoading(false);
       e.target.value = '';
