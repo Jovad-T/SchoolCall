@@ -95,7 +95,11 @@ export async function callGroq(
     throw new Error(`Groq API 호출 실패: ${response.status} ${response.statusText}\n${errText}`);
   }
 
-  const data = await response.json();
+  const rawResText = await response.text();
+  let data: any = {};
+  try { data = rawResText ? JSON.parse(rawResText) : {}; } catch (_) {
+    throw new Error(`AI 서버 응답 오류 (HTTP ${response.status}): ${rawResText.slice(0, 120) || "빈 응답"}`);
+  }
   const raw = data.choices?.[0]?.message?.content || "";
   return raw.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
 }
@@ -169,7 +173,11 @@ export async function callUnifiedAi(
         jsonMode
       })
     });
-    const data = await response.json();
+    const rawResText = await response.text();
+    let data: any = {};
+    try { data = rawResText ? JSON.parse(rawResText) : {}; } catch (_) {
+      throw new Error(`AI 서버 응답 오류 (HTTP ${response.status}): ${rawResText.slice(0, 120) || "빈 응답"}`);
+    }
     if (!response.ok || !data?.success) {
       throw new Error(data?.error || `${effectiveProvider.toUpperCase()} AI 응답 실패`);
     }
