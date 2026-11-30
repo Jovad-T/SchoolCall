@@ -2434,7 +2434,9 @@ export default function App() {
       .replace(/&gt;/gi, '>');
 
     // 복사한 텍스트 내부에 "2026년 11월" 등이 명시되어 있으면 해당 연/월을 우선 반영
-    const ymMatch = text.match(/(20\d{2})\s*[년.\-/]\s*(0?[1-9]|1[0-2])\s*월?/);
+    const ymMatch =
+      text.match(/(20\d{2})\s*년\s*(1[0-2]|0?[1-9])\s*월/) ||
+      text.match(/(20\d{2})\s*[.\-/]\s*(1[0-2]|0?[1-9])(?!\d)/);
     const effectiveYear = ymMatch ? ymMatch[1] : targetYear;
     const effectiveMonth = ymMatch ? ymMatch[2].padStart(2, '0') : targetMonth.padStart(2, '0');
 
@@ -2478,6 +2480,8 @@ export default function App() {
     }
 
     let currentDay = 0;
+    let isOutsideCurrentMonth = false;
+    let hasReachedMonthEnd = false;
     const lockedSubType: 'lunch' | 'dinner' | null =
       defaultMealType === 'lunch' ? 'lunch' : defaultMealType === 'dinner' ? 'dinner' : null;
     let activeSubType: 'lunch' | 'dinner' = lockedSubType || 'lunch';
@@ -2485,15 +2489,54 @@ export default function App() {
     for (let i = startIdx; i < rawLines.length; i++) {
       const line = rawLines[i];
 
-      // 날짜 숫자 감지 (예: "1", "2", "03", "15일", "2 (월)")
-      const dayMatch = line.match(/^0?([1-9]|[12][0-9]|3[01])(?:\s*일|\s*\([월화수목금토일]\))?$/);
-      if (dayMatch) {
-        const dNum = parseInt(dayMatch[1], 10);
-        // 달력 순서상 이전 날짜보다 크거나(1~31 오름차순), 아직 시작 안 했을 때 날짜 전환
-        if (dNum >= currentDay && dNum <= 31 && (dNum - currentDay <= 7 || currentDay === 0)) {
+      // 월/일이 함께 적힌 셀 감지 (예: "11/30", "12월 1일")
+      const mdMatch = line.match(/^(1[0-2]|0?[1-9])\s*[월./-]\s*(3[01]|[12][0-9]|0?[1-9])(?:\s*일)?(?:\s*\([월화수목금토일]\))?$/);
+      if (mdMatch) {
+        const mStr = mdMatch[1].padStart(2, '0');
+        const dNum = parseInt(mdMatch[2], 10);
+        if (mStr !== effectiveMonth) {
+          isOutsideCurrentMonth = true;
+          if (currentDay >= 25) hasReachedMonthEnd = true;
+          continue;
+        }
+        if (!hasReachedMonthEnd && dNum >= 1 && dNum <= 31) {
           currentDay = dNum;
+          isOutsideCurrentMonth = false;
           activeSubType = lockedSubType || 'lunch';
           continue;
+        }
+      }
+
+      // 날짜 숫자 감지 (예: "1", "2", "03", "15일", "2 (월)")
+      const dayMatch = line.match(/^(3[01]|[12][0-9]|0?[1-9])(?:\s*일)?(?:\s*\([월화수목금토일]\))?$/);
+      if (dayMatch) {
+        const dNum = parseInt(dayMatch[1], 10);
+        if (hasReachedMonthEnd) continue;
+        if (currentDay === 0) {
+          // 달력 첫 줄의 전달 말일(20~31일)은 건너뛰고, 이번 달 1~7일이 나올 때 시작
+          if (dNum >= 20 && dNum <= 31) {
+            isOutsideCurrentMonth = true;
+            continue;
+          }
+          if (dNum >= 1 && dNum <= 7) {
+            currentDay = dNum;
+            isOutsideCurrentMonth = false;
+            activeSubType = lockedSubType || 'lunch';
+            continue;
+          }
+        } else {
+          if (dNum > currentDay && dNum <= 31 && (dNum - currentDay <= 7)) {
+            currentDay = dNum;
+            isOutsideCurrentMonth = false;
+            activeSubType = lockedSubType || 'lunch';
+            continue;
+          }
+          // 달력 마지막 줄의 다음 달 초일(1~7일)은 무시
+          if (currentDay >= 25 && dNum >= 1 && dNum <= 7) {
+            isOutsideCurrentMonth = true;
+            hasReachedMonthEnd = true;
+            continue;
+          }
         }
       }
 
@@ -2511,7 +2554,7 @@ export default function App() {
         continue;
       }
 
-      if (currentDay >= 1 && currentDay <= 31) {
+      if (currentDay >= 1 && currentDay <= 31 && !isOutsideCurrentMonth) {
         const dateKey = `${effectiveYear}${effectiveMonth}${String(currentDay).padStart(2, '0')}`;
         const food = cleanFoodItem(line);
         if (food) {
