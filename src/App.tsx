@@ -6253,8 +6253,16 @@ ${joinedStrings}
                         value={adminRiroUrl}
                         onChange={e => setAdminRiroUrl(e.target.value)}
                         placeholder="리로스쿨 식단 URL (예: https://sajikg.riroschool.kr/meal_schedule.php?db=2303&action=month...)"
-                        className="md:col-span-6 px-3 py-2 bg-black/40 text-white rounded-xl border border-emerald-800 focus:border-emerald-500 text-xs outline-none"
+                        className="md:col-span-5 px-3 py-2 bg-black/40 text-white rounded-xl border border-emerald-800 focus:border-emerald-500 text-xs outline-none"
                       />
+                      <button
+                        type="button"
+                        onClick={handleFetchRiroMeal}
+                        disabled={isNeisLoading}
+                        className="md:col-span-3 px-3 py-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white rounded-xl font-bold text-xs shadow-md transition-colors flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
+                      >
+                        {isNeisLoading ? '⏳ 불러오는 중...' : '⚡ 링크 바로 불러오기'}
+                      </button>
                       <button
                         type="button"
                         onClick={() => {
@@ -6270,9 +6278,9 @@ ${joinedStrings}
                           setShowRiroPasteBox(true);
                           window.open(base, '_blank', 'noopener,noreferrer');
                         }}
-                        className="md:col-span-3 px-3 py-2 bg-amber-600 hover:bg-amber-500 text-white rounded-xl font-bold text-xs shadow-md transition-colors flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
+                        className="md:col-span-2 px-2 py-2 bg-amber-600 hover:bg-amber-500 text-white rounded-xl font-bold text-xs shadow-md transition-colors flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
                       >
-                        ☀️ 1단계: 중식(점심) 열기
+                        ☀️ 중식 열기
                       </button>
                       <button
                         type="button"
@@ -6289,9 +6297,9 @@ ${joinedStrings}
                           setShowRiroPasteBox(true);
                           window.open(base, '_blank', 'noopener,noreferrer');
                         }}
-                        className="md:col-span-3 px-3 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl font-bold text-xs shadow-md transition-colors flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
+                        className="md:col-span-2 px-2 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl font-bold text-xs shadow-md transition-colors flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
                       >
-                        🌙 1단계: 석식(저녁) 열기
+                        🌙 석식 열기
                       </button>
                     </div>
                     <p className="text-[11px] text-slate-400">
