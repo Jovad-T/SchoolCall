@@ -3663,12 +3663,45 @@ ${joinedStrings}
     setRiroStatus({ type: 'info', message: `⏳ [${file.name}] 식단표 이미지/PDF를 AI로 분석 중입니다... (기준월: ${targetYear}년 ${Number(targetMonth)}월)` });
 
     try {
-      const base64Data = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve((reader.result as string).split(',')[1]);
-        reader.onerror = reject;
-        reader.readAsDataURL(file);
-      });
+      let uploadMimeType = file.type || 'image/png';
+      let base64Data = '';
+      if (uploadMimeType.startsWith('image/') && file.size > 300 * 1024) {
+        try {
+          const dataUrl = await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(reader.result as string);
+            reader.onerror = reject;
+            reader.readAsDataURL(file);
+          });
+          const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+            const el = new Image();
+            el.onload = () => resolve(el);
+            el.onerror = reject;
+            el.src = dataUrl;
+          });
+          const maxDim = 1600;
+          const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.round(img.width * scale);
+          canvas.height = Math.round(img.height * scale);
+          const ctx = canvas.getContext('2d');
+          if (ctx) {
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+            base64Data = canvas.toDataURL('image/jpeg', 0.85).split(',')[1];
+            uploadMimeType = 'image/jpeg';
+          }
+        } catch (_) {}
+      }
+      if (!base64Data) {
+        base64Data = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve((reader.result as string).split(',')[1]);
+          reader.onerror = reject;
+          reader.readAsDataURL(file);
+        });
+      }
 
       const promptText = `
 너는 대한민국 학교 급식 식단표(리로스쿨 달력 스크린샷 포함) 전문 OCR 분석기야.
@@ -3690,7 +3723,7 @@ ${joinedStrings}
 }
 `;
 
-      const rawText = await callUnifiedAi(promptText, base64Data, file.type || 'image/png', true);
+      const rawText = await callUnifiedAi(promptText, base64Data, uploadMimeType, true);
       const jsonMatch = rawText.match(/\{[\s\S]*\}/);
       if (!jsonMatch) throw new Error('AI 응답에서 JSON 데이터를 찾지 못했습니다.');
 

@@ -1,8 +1,19 @@
+let modelCache = { keyHint: '', expiresAt: 0, models: [] };
+
 async function fetchAvailableGeminiModels(apiKey) {
+  const keyHint = apiKey.slice(-6);
+  if (modelCache.keyHint === keyHint && Date.now() < modelCache.expiresAt && modelCache.models.length > 0) {
+    return modelCache.models;
+  }
+
   try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
     const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}&pageSize=100`
+      `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}&pageSize=100`,
+      { signal: controller.signal }
     );
+    clearTimeout(timer);
     if (!res.ok) return [];
     const data = await res.json();
     const list = (data.models || [])
@@ -24,8 +35,9 @@ async function fetchAvailableGeminiModels(apiKey) {
       let s = 0;
       if (/flash/i.test(id)) s += 100;
       if (/lite/i.test(id)) s -= 5;
-      if (/pro/i.test(id)) s += 40;
-      if (!/preview|exp|latest/i.test(id)) s += 20;
+      if (/pro/i.test(id)) s += 30;
+      if (/preview|exp/i.test(id)) s -= 15;
+      else s += 20;
       const verMatch = id.match(/gemini-(\d+)(?:\.(\d+))?/);
       if (verMatch) {
         s += parseInt(verMatch[1], 10) * 10 + parseInt(verMatch[2] || '0', 10);
@@ -33,9 +45,54 @@ async function fetchAvailableGeminiModels(apiKey) {
       return s;
     };
 
-    return list.sort((a, b) => score(b) - score(a));
+    const sorted = list.sort((a, b) => score(b) - score(a));
+    modelCache = { keyHint, expiresAt: Date.now() + 10 * 60 * 1000, models: sorted };
+    return sorted;
   } catch (_) {
     return [];
+  }
+}
+
+function buildGenerationConfig(modelName, jsonMode, responseSchema, fastNoThinking) {
+  const cfg = { temperature: 0.1 };
+  if (jsonMode) {
+    cfg.responseMimeType = 'application/json';
+  }
+  if (responseSchema) {
+    cfg.responseSchema = responseSchema;
+  }
+  if (fastNoThinking) {
+    if (/gemini-2\.5-flash/i.test(modelName)) {
+      cfg.thinkingConfig = { thinkingBudget: 0 };
+    } else if (/gemini-3.*flash/i.test(modelName)) {
+      cfg.thinkingConfig = { thinkingLevel: 'MINIMAL' };
+    }
+  }
+  return cfg;
+}
+
+async function callSingleGeminiModel(apiKey, modelName, contents, generationConfig) {
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+    modelName
+  )}:generateContent?key=${encodeURIComponent(apiKey)}`;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 28000);
+  try {
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ contents, generationConfig }),
+      signal: controller.signal,
+    });
+    const rawText = await res.text();
+    let parsed = null;
+    try {
+      parsed = rawText ? JSON.parse(rawText) : null;
+    } catch (_) {}
+    return { res, rawText, parsed };
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -83,14 +140,6 @@ export async function onRequestPost(context) {
       );
     }
 
-    const generationConfig = { temperature: 0.1 };
-    if (jsonMode) {
-      generationConfig.responseMimeType = 'application/json';
-    }
-    if (responseSchema) {
-      generationConfig.responseSchema = responseSchema;
-    }
-
     const requestedModel = (model || '').trim().replace(/^models\//, '');
     const liveModels = await fetchAvailableGeminiModels(apiKey);
 
@@ -99,61 +148,54 @@ export async function onRequestPost(context) {
       rawCandidates.push(requestedModel);
     }
     if (liveModels.length > 0) {
-      rawCandidates.push(...liveModels.slice(0, 6));
+      rawCandidates.push(...liveModels.slice(0, 5));
     } else {
       rawCandidates.push('gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash');
     }
 
-    const candidateModels = Array.from(new Set(rawCandidates)).slice(0, 5);
+    const candidateModels = Array.from(new Set(rawCandidates)).slice(0, 4);
     const attemptErrors = [];
 
     for (const m of candidateModels) {
-      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-        m
-      )}:generateContent?key=${encodeURIComponent(apiKey)}`;
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: normalizedContents,
-          generationConfig,
-        }),
-      });
-
-      const rawText = await res.text();
-      let parsed = null;
       try {
-        parsed = rawText ? JSON.parse(rawText) : null;
-      } catch (_) {}
+        let genCfg = buildGenerationConfig(m, jsonMode, responseSchema, true);
+        let { res, rawText, parsed } = await callSingleGeminiModel(apiKey, m, normalizedContents, genCfg);
 
-      if (res.ok && parsed) {
-        const parts = parsed.candidates?.[0]?.content?.parts || [];
-        const text = parts.map((p) => p.text || '').join('').trim();
-        if (text) {
-          return new Response(
-            JSON.stringify({ success: true, text, model: m }),
-            { status: 200, headers: corsHeaders }
-          );
+        if (!res.ok && res.status === 400 && /thinking/i.test(parsed?.error?.message || rawText)) {
+          genCfg = buildGenerationConfig(m, jsonMode, responseSchema, false);
+          ({ res, rawText, parsed } = await callSingleGeminiModel(apiKey, m, normalizedContents, genCfg));
         }
-        attemptErrors.push(`[${m}] 빈 응답`);
-        continue;
-      }
 
-      const errMsg = parsed?.error?.message || rawText || `HTTP ${res.status}`;
-      attemptErrors.push(`[${m}] (${res.status}) ${errMsg}`);
+        if (res.ok && parsed) {
+          const parts = parsed.candidates?.[0]?.content?.parts || [];
+          const text = parts.map((p) => p.text || '').join('').trim();
+          if (text) {
+            return new Response(
+              JSON.stringify({ success: true, text, model: m }),
+              { status: 200, headers: corsHeaders }
+            );
+          }
+          attemptErrors.push(`[${m}] 빈 응답`);
+          continue;
+        }
 
-      if (res.status === 401 || res.status === 403) {
+        const errMsg = parsed?.error?.message || rawText || `HTTP ${res.status}`;
+        attemptErrors.push(`[${m}] (${res.status}) ${errMsg}`);
+
+        if (res.status === 401 || res.status === 403) break;
+        if (
+          res.status === 404 ||
+          res.status === 429 ||
+          res.status === 503 ||
+          /not found|not supported|quota|overloaded/i.test(errMsg)
+        ) {
+          continue;
+        }
         break;
-      }
-      if (
-        res.status === 404 ||
-        res.status === 429 ||
-        res.status === 503 ||
-        /not found|not supported|quota|overloaded/i.test(errMsg)
-      ) {
+      } catch (e) {
+        attemptErrors.push(`[${m}] ${e?.name === 'AbortError' ? '응답 시간 초과(28초)' : (e?.message || '요청 오류')}`);
         continue;
       }
-      break;
     }
 
     return new Response(
