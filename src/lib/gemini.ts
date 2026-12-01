@@ -26,7 +26,7 @@ export function getAiConfig() {
   return {
     aiProvider: (getSafe('aiProvider', 'school_ai_provider', 'gemini')) as AiProviderType,
     geminiApiKey: getSafe('geminiApiKey', 'school_ai_gemini_api_key'),
-    geminiModel: getSafe('geminiModel', 'school_ai_gemini_model', 'gemini-3.8-flash'),
+    geminiModel: getSafe('geminiModel', 'school_ai_gemini_model', 'gemini-2.5-flash'),
     geminiThinkingLevel: getSafe('geminiThinkingLevel', 'school_ai_thinking_level', 'HIGH'),
     openrouterApiKey: getSafe('openrouterApiKey', 'school_ai_openrouter_api_key'),
     openrouterModel: getSafe('openrouterModel', 'school_ai_openrouter_model', 'openai/o3'),
@@ -113,7 +113,7 @@ async function callGemini(contents: any, responseSchema?: any, jsonMode: boolean
       contents,
       responseSchema,
       jsonMode,
-      model: geminiModel || "gemini-3.8-flash",
+      model: geminiModel || "gemini-2.5-flash",
       thinkingLevel: geminiThinkingLevel || "HIGH",
       customApiKey: geminiApiKey || undefined
     })
