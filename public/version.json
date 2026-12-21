@@ -1,7 +1,7 @@
 {
-  "latestVersion": "v1.3.6",
-  "downloadUrlClass": "https://github.com/Jovad-T/SchoolCall/releases/download/v1.3.6/SchoolCallApp_Class_Setup_v1.3.6.exe",
-  "downloadUrlOffice": "https://github.com/Jovad-T/SchoolCall/releases/download/v1.3.6/SchoolCallApp_Office_Setup_v1.3.6.exe",
+  "latestVersion": "v1.3.7",
+  "downloadUrlClass": "https://github.com/Jovad-T/SchoolCall/releases/download/v1.3.7/SchoolCallApp_Class_Setup_v1.3.7.exe",
+  "downloadUrlOffice": "https://github.com/Jovad-T/SchoolCall/releases/download/v1.3.7/SchoolCallApp_Office_Setup_v1.3.7.exe",
   "downloadUrl": "https://github.com/Jovad-T/SchoolCall/releases/latest",
-  "releaseNotes": "배포 서버 도메인 이전(Cloudflare Pages), 원격 제어 및 전자칠판 안정화 업데이트"
+  "releaseNotes": "유튜브·웹 링크 전송 및 전자칠판 크롬/엣지 바로 실행, QR 코드 화면 전송 기능 추가, 전자칠판 실행 시 자동 업데이트 지원"
 }

@@ -1,5 +1,7 @@
-const { app, BrowserWindow, Tray, Menu, ipcMain } = require('electron');
+const { app, BrowserWindow, Tray, Menu, ipcMain, shell } = require('electron');
 const path = require('path');
+const fs = require('fs');
+const { spawn } = require('child_process');
 const dotenv = require('dotenv');
 
 dotenv.config({ path: require('path').join(__dirname, '.env') });
@@ -67,7 +69,8 @@ function createWindow() {
   if (isDev) {
     mainWindow.loadURL('http://localhost:3000/#tv-setup');
   } else {
-    // 온라인 상태일 경우 최신 웹 배포 버전을 우선 로드하여 .exe 재빌드 없이 영구 자동 업데이트 지원
+    // 새로 실행될 때마다 캐시를 비우고 최신 웹 배포 버전을 우선 로드
+    mainWindow.webContents.session.clearCache().catch(() => {});
     mainWindow.loadURL(REMOTE_APP_URL).catch(() => {
       console.log('원격 서버 로드 실패: 로컬 내장 파일로 로드합니다.');
       mainWindow.loadFile(path.join(__dirname, 'dist', 'index.html'), { hash: 'tv-setup' });
@@ -80,6 +83,18 @@ function createWindow() {
       }
     });
   }
+
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url)) {
+      shell.openExternal(url).catch((err) => console.error('openExternal error:', err));
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.setAlwaysOnTop(false);
+        if (mainWindow.isFullScreen()) mainWindow.setFullScreen(false);
+        mainWindow.minimize();
+      }
+    }
+    return { action: 'deny' };
+  });
 
   mainWindow.once('ready-to-show', () => {
     mainWindow.show();
@@ -129,14 +144,17 @@ function showPopup(timeoutSec, isClassTime) {
   }, 2000);
   
   // React의 카운트다운 타이머가 'hide-window'를 전송하여 화면을 닫습니다.
+  // timeoutSec === 0(직접 닫을 때까지 유지)일 때는 자동 숨김 타이머를 걸지 않습니다.
   // 예외 상황(렌더링 중단 등)을 대비한 안전망 타이머 (지정 시간 + 10초, 기본 300초)
-  const fallbackSec = timeoutSec ? (Number(timeoutSec) + 10) : 300;
-  hideTimeout = setTimeout(() => {
-    if (mainWindow) {
-      mainWindow.setFullScreen(false);
-      mainWindow.hide();
-    }
-  }, fallbackSec * 1000);
+  if (timeoutSec !== 0) {
+    const fallbackSec = timeoutSec ? (Number(timeoutSec) + 10) : 300;
+    hideTimeout = setTimeout(() => {
+      if (mainWindow) {
+        mainWindow.setFullScreen(false);
+        mainWindow.hide();
+      }
+    }, fallbackSec * 1000);
+  }
 }
 
 
@@ -220,9 +238,33 @@ ipcMain.on('trigger-my-call', (event, data) => {
     scheduledShowTimeout = null;
   }
 
-  const timeoutSec = (data && data.timeout) ? Number(data.timeout) : null;
+  const timeoutSec = (data && data.timeout !== undefined && data.timeout !== null) ? Number(data.timeout) : null;
   const isClassTime = (data && data.isClassTime) ? Boolean(data.isClassTime) : false;
   showPopup(timeoutSec, isClassTime);
+});
+
+ipcMain.handle('open-external-url', async (event, rawUrl) => {
+  try {
+    let targetUrl = String(rawUrl || '').trim();
+    if (!targetUrl) return { success: false, error: 'URL이 비어 있습니다.' };
+    if (!/^https?:\/\//i.test(targetUrl)) {
+      targetUrl = 'https://' + targetUrl;
+    }
+    const parsed = new URL(targetUrl);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return { success: false, error: '허용되지 않는 URL 프로토콜입니다.' };
+    }
+    await shell.openExternal(parsed.toString());
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.setAlwaysOnTop(false);
+      if (mainWindow.isFullScreen()) mainWindow.setFullScreen(false);
+      mainWindow.minimize();
+    }
+    return { success: true };
+  } catch (err) {
+    console.error('open-external-url error:', err);
+    return { success: false, error: err.message };
+  }
 });
 
 // Reuse existing IPC handlers if needed, though class view might only receive notifications.
@@ -351,8 +393,140 @@ function initAppinAutoSync() {
   }
 }
 
+// --- [실행 시 GitHub Release 기반 자동 업데이트 엔진] ---
+const VERSION_CHECK_URL = 'https://schoolcall.pages.dev/version.json';
+let isAutoUpdating = false;
+
+function isNewerSemver(latest, current) {
+  const l = String(latest || '').replace(/^v/i, '').split('.').map(Number);
+  const c = String(current || '').replace(/^v/i, '').split('.').map(Number);
+  for (let i = 0; i < 3; i++) {
+    const lv = l[i] || 0;
+    const cv = c[i] || 0;
+    if (lv > cv) return true;
+    if (lv < cv) return false;
+  }
+  return false;
+}
+
+function sendAutoUpdateStatus(payload) {
+  try {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('auto-update-status', payload);
+    }
+  } catch (e) {}
+}
+
+async function checkAndAutoUpdateExe(forceCheck = false) {
+  if (!app.isPackaged || isAutoUpdating) return { updated: false, reason: 'skipped' };
+  isAutoUpdating = true;
+  try {
+    const netFetch = require('electron').net.fetch || global.fetch;
+    const res = await netFetch(`${VERSION_CHECK_URL}?t=${Date.now()}`, {
+      headers: { 'Cache-Control': 'no-cache', 'User-Agent': 'SchoolCallApp-Class-Updater' }
+    });
+    if (!res.ok) return { updated: false, reason: `http_${res.status}` };
+    const data = await res.json();
+    const latestVersion = String(data.latestVersion || '').trim();
+    const currentVersion = app.getVersion();
+
+    if (!latestVersion || !isNewerSemver(latestVersion, currentVersion)) {
+      return { updated: false, reason: 'up_to_date', currentVersion, latestVersion };
+    }
+
+    const downloadUrl = data.downloadUrlClass || data.downloadUrl;
+    if (!downloadUrl || !downloadUrl.toLowerCase().endsWith('.exe')) {
+      return { updated: false, reason: 'no_exe_url' };
+    }
+
+    // 무한 재설치 루프 방지 (동일 버전 최근 10분 이내 시도 기록 확인)
+    const stateFile = path.join(app.getPath('userData'), 'auto_update_state.json');
+    if (!forceCheck && fs.existsSync(stateFile)) {
+      try {
+        const prev = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+        if (prev.version === latestVersion && Date.now() - Number(prev.attemptedAt || 0) < 10 * 60 * 1000) {
+          return { updated: false, reason: 'recently_attempted' };
+        }
+      } catch (e) {}
+    }
+
+    sendAutoUpdateStatus({ status: 'downloading', version: latestVersion, message: `새 버전(${latestVersion}) 자동 업데이트 다운로드 중...` });
+    console.log(`[자동 업데이트] 새 버전 감지: ${currentVersion} -> ${latestVersion}, 다운로드 시작: ${downloadUrl}`);
+
+    const dlRes = await netFetch(downloadUrl, {
+      redirect: 'follow',
+      headers: { 'User-Agent': 'SchoolCallApp-Class-Updater' }
+    });
+    if (!dlRes.ok) {
+      throw new Error(`설치 파일 다운로드 실패 (HTTP ${dlRes.status})`);
+    }
+
+    const buf = Buffer.from(await dlRes.arrayBuffer());
+    // 유효한 Windows PE 실행 파일('MZ' 헤더 & 최소 1MB) 검증
+    if (buf.length < 1024 * 1024 || buf[0] !== 0x4d || buf[1] !== 0x5a) {
+      throw new Error('다운로드된 파일이 유효한 설치 파일(.exe)이 아닙니다.');
+    }
+
+    const safeVer = latestVersion.replace(/[^a-zA-Z0-9._-]/g, '');
+    const installerPath = path.join(app.getPath('temp'), `SchoolCallApp_Class_Update_${safeVer}.exe`);
+    const tmpPath = `${installerPath}.tmp`;
+    fs.writeFileSync(tmpPath, buf);
+    fs.renameSync(tmpPath, installerPath);
+
+    try {
+      fs.writeFileSync(stateFile, JSON.stringify({ version: latestVersion, attemptedAt: Date.now() }), 'utf8');
+    } catch (e) {}
+
+    sendAutoUpdateStatus({ status: 'installing', version: latestVersion, message: `새 버전(${latestVersion}) 자동 설치 및 재실행 중...` });
+    console.log(`[자동 업데이트] 다운로드 완료 (${buf.length} bytes). 무인 설치 후 자동 재실행합니다.`);
+
+    const escapePs = (s) => String(s).replace(/'/g, "''");
+    const psScript = [
+      'Start-Sleep -Seconds 2',
+      `Start-Process -FilePath '${escapePs(installerPath)}' -ArgumentList '/S' -Wait`,
+      'Start-Sleep -Seconds 1',
+      `if (Test-Path -LiteralPath '${escapePs(process.execPath)}') {`,
+      `  Start-Process -FilePath '${escapePs(process.execPath)}'`,
+      '}',
+      `Remove-Item -LiteralPath '${escapePs(installerPath)}' -Force -ErrorAction SilentlyContinue`,
+      'Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue'
+    ].join('\r\n');
+
+    const ps1Path = path.join(app.getPath('temp'), `schoolcall_class_update_${Date.now()}.ps1`);
+    fs.writeFileSync(ps1Path, '\uFEFF' + psScript, 'utf8');
+
+    const child = spawn('powershell.exe', [
+      '-NoProfile',
+      '-WindowStyle', 'Hidden',
+      '-ExecutionPolicy', 'Bypass',
+      '-File', ps1Path
+    ], {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true
+    });
+    child.unref();
+
+    setTimeout(() => {
+      app.quit();
+    }, 800);
+
+    return { updated: true, version: latestVersion };
+  } catch (err) {
+    console.error('[자동 업데이트 오류]:', err);
+    sendAutoUpdateStatus({ status: 'error', message: err.message });
+    return { updated: false, error: err.message };
+  } finally {
+    isAutoUpdating = false;
+  }
+}
+
 app.whenReady().then(() => {
   setTimeout(initAppinAutoSync, 2000);
+  // 전자칠판 앱 실행 시 최신 버전 자동 확인 및 무인 업데이트 실행
+  setTimeout(() => {
+    checkAndAutoUpdateExe(false);
+  }, 3000);
 });
 
 
@@ -452,4 +626,6 @@ ipcMain.handle('fetch-riro-meal', async (event, { url, riroId, riroPw, year, mon
   }
 });
 
+ipcMain.handle('get-app-version', () => app.getVersion());
+ipcMain.handle('trigger-auto-update', async () => checkAndAutoUpdateExe(true));
 ipcMain.handle('get-app-mode', () => 'class');

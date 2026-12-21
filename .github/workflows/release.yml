@@ -1,0 +1,49 @@
+name: Build and Release Windows Installers
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Type check
+        run: npm run lint
+
+      - name: Build Classroom Installer (.exe)
+        run: npm run build:class
+
+      - name: Build Office Remote Installer (.exe)
+        run: npm run build:office
+
+      - name: Create GitHub Release and Upload Installers
+        uses: softprops/action-gh-release@v2
+        with:
+          name: "SchoolCall ${{ github.ref_name }}"
+          generate_release_notes: true
+          body: |
+            ### 주요 변경 사항 (${{ github.ref_name }})
+            - **유튜브·웹 링크 전송 및 전자칠판 크롬/엣지 바로 실행** 기능 추가 (교실 화면 & 교사용 리모컨 동일 지원)
+            - **QR 코드 화면 전송** 기능 추가 (교실 화면 & 교사용 리모컨 동일 지원, 오프라인 자체 QR 생성)
+            - **전자칠판 실행 시 자동 업데이트** 지원 (`https://schoolcall.pages.dev/version.json` 확인 후 최신 `.exe` 무인 설치 및 자동 재실행)
+          files: |
+            dist_class/*.exe
+            dist_office/*.exe

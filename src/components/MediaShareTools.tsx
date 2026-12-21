@@ -1,0 +1,980 @@
+import React, { useEffect, useState } from 'react';
+import QRCode from 'qrcode';
+import {
+  ExternalLink,
+  Link2,
+  QrCode,
+  Send,
+  Youtube,
+  Globe,
+  Maximize2,
+  X,
+  Clock,
+  Copy,
+  Check,
+  Sparkles,
+} from 'lucide-react';
+
+export interface MediaSharePayload {
+  type: 'link' | 'qr';
+  url?: string;
+  qrValue?: string;
+  title?: string;
+  includeQr?: boolean;
+}
+
+export function normalizeShareUrl(raw: string): string {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return '';
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  return `https://${trimmed}`;
+}
+
+export function isValidHttpUrl(raw: string): boolean {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed || /\s/.test(trimmed)) return false;
+  try {
+    const parsed = new URL(normalizeShareUrl(trimmed));
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    return parsed.hostname.includes('.') || parsed.hostname === 'localhost';
+  } catch {
+    return false;
+  }
+}
+
+export function extractYouTubeVideoId(rawUrl?: string): string | null {
+  if (!rawUrl) return null;
+  try {
+    const parsed = new URL(normalizeShareUrl(rawUrl));
+    const host = parsed.hostname.replace(/^www\./i, '').replace(/^m\./i, '').toLowerCase();
+    if (host === 'youtu.be') {
+      const id = parsed.pathname.split('/').filter(Boolean)[0];
+      return id && id.length >= 6 ? id : null;
+    }
+    if (host === 'youtube.com' || host === 'youtube-nocookie.com') {
+      const v = parsed.searchParams.get('v');
+      if (v) return v;
+      const parts = parsed.pathname.split('/').filter(Boolean);
+      if (parts.length >= 2 && ['shorts', 'embed', 'live', 'v'].includes(parts[0])) {
+        return parts[1];
+      }
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+export function getDisplayDomain(rawUrl?: string): string {
+  if (!rawUrl) return '';
+  try {
+    return new URL(normalizeShareUrl(rawUrl)).hostname.replace(/^www\./i, '');
+  } catch {
+    return rawUrl;
+  }
+}
+
+export async function openUrlInSystemBrowser(rawUrl: string): Promise<void> {
+  const target = normalizeShareUrl(rawUrl);
+  if (!target) return;
+
+  const ipc = (window as any).electron?.ipcRenderer;
+  if (ipc?.invoke) {
+    try {
+      const res = await ipc.invoke('open-external-url', target);
+      if (res?.success) return;
+    } catch (err) {
+      console.warn('Electron open-external-url fallback:', err);
+    }
+  }
+
+  window.open(target, '_blank', 'noopener,noreferrer');
+}
+
+export const QrCodeImage: React.FC<{
+  value: string;
+  size?: number;
+  className?: string;
+}> = ({ value, size = 280, className = '' }) => {
+  const [dataUrl, setDataUrl] = useState<string>('');
+  const [error, setError] = useState<string>('');
+
+  useEffect(() => {
+    let active = true;
+    const trimmed = String(value || '').trim();
+    if (!trimmed) {
+      setDataUrl('');
+      setError('');
+      return;
+    }
+
+    QRCode.toDataURL(trimmed, {
+      width: Math.max(size, 320),
+      margin: 2,
+      errorCorrectionLevel: 'M',
+      color: {
+        dark: '#0f172a',
+        light: '#ffffff',
+      },
+    })
+      .then((url) => {
+        if (active) {
+          setDataUrl(url);
+          setError('');
+        }
+      })
+      .catch((err) => {
+        if (active) {
+          setDataUrl('');
+          setError(err?.message || 'QR 생성 실패');
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [value, size]);
+
+  if (error) {
+    return (
+      <div className="p-4 rounded-2xl bg-rose-950/50 border border-rose-500/40 text-rose-200 text-xs font-bold">
+        QR 생성 오류: {error}
+      </div>
+    );
+  }
+
+  if (!dataUrl) {
+    return (
+      <div
+        className={`rounded-2xl bg-white/10 border border-white/10 flex items-center justify-center text-slate-400 text-xs font-bold ${className}`}
+        style={{ width: size, height: size }}
+      >
+        QR 생성 중...
+      </div>
+    );
+  }
+
+  return (
+    <img
+      src={dataUrl}
+      alt="QR Code"
+      width={size}
+      height={size}
+      className={`rounded-2xl bg-white p-2 shadow-xl select-none ${className}`}
+      style={{ width: size, height: size, imageRendering: 'pixelated' }}
+    />
+  );
+};
+
+export interface MediaSharePanelProps {
+  mode: 'classroom' | 'remote';
+  initialTab?: 'link' | 'qr';
+  currentGrade: number;
+  currentClass: number;
+  schoolLevel: 'elementary' | 'middle' | 'high';
+  onSendMedia: (params: {
+    media: MediaSharePayload;
+    duration: number;
+    forcePopup: boolean;
+    isGlobal: boolean;
+    targetGrades: number[];
+    color: 'rose' | 'blue' | 'emerald' | 'amber' | 'purple';
+  }) => void;
+  onPreviewLocal?: (media: MediaSharePayload, duration: number) => void;
+  onClose?: () => void;
+}
+
+export const MediaSharePanel: React.FC<MediaSharePanelProps> = ({
+  mode,
+  initialTab = 'link',
+  currentGrade,
+  currentClass,
+  schoolLevel,
+  onSendMedia,
+  onPreviewLocal,
+  onClose,
+}) => {
+  const [activeTab, setActiveTab] = useState<'link' | 'qr'>(initialTab);
+  const [linkUrl, setLinkUrl] = useState('');
+  const [linkTitle, setLinkTitle] = useState('');
+  const [linkIncludeQr, setLinkIncludeQr] = useState(true);
+
+  const [qrValue, setQrValue] = useState('');
+  const [qrTitle, setQrTitle] = useState('');
+
+  const [duration, setDuration] = useState<number>(0); // 0 = 직접 닫을 때까지 유지
+  const [forcePopup, setForcePopup] = useState<boolean>(true);
+  const [isGlobal, setIsGlobal] = useState<boolean>(false);
+  const [targetGrades, setTargetGrades] = useState<number[]>([]);
+  const [statusMsg, setStatusMsg] = useState<string>('');
+
+  useEffect(() => {
+    setActiveTab(initialTab);
+  }, [initialTab]);
+
+  const maxGrade = schoolLevel === 'elementary' ? 6 : 3;
+  const gradeArray = Array.from({ length: maxGrade }, (_, i) => i + 1);
+
+  const normalizedLink = normalizeShareUrl(linkUrl);
+  const isLinkValid = isValidHttpUrl(linkUrl);
+  const youtubeId = isLinkValid ? extractYouTubeVideoId(normalizedLink) : null;
+
+  const trimmedQr = qrValue.trim();
+  const isQrUrl = isValidHttpUrl(trimmedQr);
+
+  const handleOpenLinkNow = async () => {
+    if (!isLinkValid) {
+      setStatusMsg('유효한 링크 주소(예: youtube.com/..., https://...)를 입력해 주세요.');
+      return;
+    }
+    setStatusMsg('');
+    await openUrlInSystemBrowser(normalizedLink);
+  };
+
+  const handleSubmitLink = (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (!isLinkValid) {
+      setStatusMsg('유효한 링크 주소(예: youtube.com/..., https://...)를 입력해 주세요.');
+      return;
+    }
+    setStatusMsg('');
+    const media: MediaSharePayload = {
+      type: 'link',
+      url: normalizedLink,
+      qrValue: linkIncludeQr ? normalizedLink : undefined,
+      title: linkTitle.trim() || (youtubeId ? '유튜브 영상 바로 열기' : `${getDisplayDomain(normalizedLink)} 링크`),
+      includeQr: linkIncludeQr,
+    };
+
+    onSendMedia({
+      media,
+      duration,
+      forcePopup,
+      isGlobal,
+      targetGrades: isGlobal ? targetGrades : [],
+      color: youtubeId ? 'rose' : 'blue',
+    });
+
+    if (onClose) onClose();
+  };
+
+  const handleSubmitQr = (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (!trimmedQr) {
+      setStatusMsg('QR 코드로 만들 링크 주소나 안내 문구를 입력해 주세요.');
+      return;
+    }
+    setStatusMsg('');
+    const qrUrl = isQrUrl ? normalizeShareUrl(trimmedQr) : undefined;
+    const media: MediaSharePayload = {
+      type: 'qr',
+      qrValue: qrUrl || trimmedQr,
+      url: qrUrl,
+      title: qrTitle.trim() || 'QR 코드를 스캔해 주세요',
+    };
+
+    onSendMedia({
+      media,
+      duration,
+      forcePopup,
+      isGlobal,
+      targetGrades: isGlobal ? targetGrades : [],
+      color: 'purple',
+    });
+
+    if (onClose) onClose();
+  };
+
+  const handlePreviewQrHere = () => {
+    if (!trimmedQr || !onPreviewLocal) return;
+    const qrUrl = isQrUrl ? normalizeShareUrl(trimmedQr) : undefined;
+    onPreviewLocal(
+      {
+        type: 'qr',
+        qrValue: qrUrl || trimmedQr,
+        url: qrUrl,
+        title: qrTitle.trim() || 'QR 코드를 스캔해 주세요',
+      },
+      duration
+    );
+    if (onClose) onClose();
+  };
+
+  const targetClassLabel = isGlobal
+    ? targetGrades.length > 0
+      ? `${targetGrades.map((g) => `${g}학년`).join(', ')} 전체 교실`
+      : '학교 전체 교실'
+    : `${currentGrade}학년 ${currentClass}반`;
+
+  return (
+    <div className="space-y-4">
+      {/* 탭 전환 */}
+      <div className="grid grid-cols-2 gap-2 bg-[#111] p-1.5 rounded-2xl border border-white/10">
+        <button
+          type="button"
+          onClick={() => {
+            setActiveTab('link');
+            setStatusMsg('');
+          }}
+          className={`py-2.5 px-3 rounded-xl text-xs sm:text-sm font-black flex items-center justify-center gap-2 transition-all cursor-pointer ${
+            activeTab === 'link'
+              ? 'bg-gradient-to-r from-rose-600 to-red-600 text-white shadow-lg'
+              : 'text-slate-400 hover:text-white hover:bg-white/5'
+          }`}
+        >
+          <Youtube size={16} />
+          <span>유튜브 · 링크 전송</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setActiveTab('qr');
+            setStatusMsg('');
+          }}
+          className={`py-2.5 px-3 rounded-xl text-xs sm:text-sm font-black flex items-center justify-center gap-2 transition-all cursor-pointer ${
+            activeTab === 'qr'
+              ? 'bg-gradient-to-r from-purple-600 to-indigo-600 text-white shadow-lg'
+              : 'text-slate-400 hover:text-white hover:bg-white/5'
+          }`}
+        >
+          <QrCode size={16} />
+          <span>QR 코드 화면 전송</span>
+        </button>
+      </div>
+
+      {activeTab === 'link' ? (
+        <form onSubmit={handleSubmitLink} className="space-y-4">
+          <div className="space-y-2">
+            <label className="text-xs font-bold text-slate-300 flex items-center gap-1.5">
+              <Link2 size={14} className="text-rose-400" />
+              유튜브 또는 웹 링크 주소
+            </label>
+            <input
+              type="text"
+              value={linkUrl}
+              onChange={(e) => {
+                setLinkUrl(e.target.value);
+                if (statusMsg) setStatusMsg('');
+              }}
+              placeholder="예: https://www.youtube.com/watch?v=... 또는 패들렛/설문 링크"
+              className="w-full bg-[#111] border border-white/20 rounded-xl px-4 py-3 text-sm font-bold text-white outline-none focus:border-rose-400"
+            />
+          </div>
+
+          {/* 링크 실시간 미리보기 */}
+          {isLinkValid && (
+            <div className="bg-[#111] border border-white/10 rounded-2xl p-3 flex items-center gap-3">
+              {youtubeId ? (
+                <img
+                  src={`https://img.youtube.com/vi/${youtubeId}/hqdefault.jpg`}
+                  alt="YouTube thumbnail"
+                  className="w-28 h-16 object-cover rounded-xl border border-rose-500/40 shrink-0"
+                />
+              ) : (
+                <div className="w-12 h-12 rounded-xl bg-blue-950/70 border border-blue-500/40 flex items-center justify-center text-blue-300 shrink-0">
+                  <Globe size={22} />
+                </div>
+              )}
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5 mb-0.5">
+                  <span
+                    className={`text-[10px] font-black px-2 py-0.5 rounded-full ${
+                      youtubeId
+                        ? 'bg-rose-600/30 text-rose-300 border border-rose-500/40'
+                        : 'bg-blue-600/30 text-blue-300 border border-blue-500/40'
+                    }`}
+                  >
+                    {youtubeId ? 'YouTube 감지됨' : getDisplayDomain(normalizedLink)}
+                  </span>
+                </div>
+                <p className="text-xs text-slate-300 truncate font-mono">{normalizedLink}</p>
+              </div>
+              {linkIncludeQr && (
+                <div className="shrink-0 hidden sm:block">
+                  <QrCodeImage value={normalizedLink} size={64} className="!p-1 !rounded-lg" />
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className="space-y-2">
+            <label className="text-xs font-bold text-slate-400">
+              화면에 표시할 제목 / 안내 문구 <span className="text-slate-500">(선택)</span>
+            </label>
+            <input
+              type="text"
+              value={linkTitle}
+              onChange={(e) => setLinkTitle(e.target.value)}
+              placeholder="예: 2교시 과학 실험 참고 영상 (클릭해서 재생)"
+              className="w-full bg-[#111] border border-white/15 rounded-xl px-4 py-2.5 text-sm font-bold text-white outline-none focus:border-rose-400"
+            />
+          </div>
+
+          <label className="flex items-center gap-2 cursor-pointer text-xs font-bold text-slate-300 bg-[#111] px-3.5 py-2.5 rounded-xl border border-white/10 hover:border-white/20">
+            <input
+              type="checkbox"
+              checked={linkIncludeQr}
+              onChange={(e) => setLinkIncludeQr(e.target.checked)}
+              className="w-4 h-4 accent-purple-500 cursor-pointer"
+            />
+            <span>📱 전자칠판 링크 팝업에 학생 스캔용 QR 코드도 함께 표시</span>
+          </label>
+
+          {/* 공통 전송 옵션 */}
+          <div className="space-y-2.5 pt-2 border-t border-white/10">
+            <div className="flex items-center justify-between flex-wrap gap-2">
+              <span className="text-xs font-bold text-slate-400 flex items-center gap-1.5">
+                <Clock size={13} className="text-amber-400" /> 화면 유지 시간
+              </span>
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {[
+                  { val: 0, label: '닫을 때까지 유지' },
+                  { val: 60, label: '1분' },
+                  { val: 180, label: '3분' },
+                  { val: 300, label: '5분' },
+                ].map((opt) => (
+                  <button
+                    key={opt.val}
+                    type="button"
+                    onClick={() => setDuration(opt.val)}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
+                      duration === opt.val
+                        ? 'bg-amber-500 text-black font-black shadow'
+                        : 'bg-white/5 hover:bg-white/10 text-slate-300 border border-white/10'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between flex-wrap gap-2">
+              <label className="flex items-center gap-1.5 cursor-pointer text-amber-400 bg-amber-950/40 px-2.5 py-1.5 rounded-xl border border-amber-500/30">
+                <input
+                  type="checkbox"
+                  checked={forcePopup}
+                  onChange={(e) => setForcePopup(e.target.checked)}
+                  className="w-3.5 h-3.5 accent-amber-500 cursor-pointer"
+                />
+                <span className="text-[11px] font-bold">⚡ 수업 중에도 즉시 띄우기</span>
+              </label>
+
+              <label className="flex items-center gap-1.5 cursor-pointer text-emerald-400 bg-emerald-950/40 px-2.5 py-1.5 rounded-xl border border-emerald-500/30">
+                <input
+                  type="checkbox"
+                  checked={isGlobal}
+                  onChange={(e) => setIsGlobal(e.target.checked)}
+                  className="w-3.5 h-3.5 accent-emerald-500 cursor-pointer"
+                />
+                <span className="text-[11px] font-bold">전체 교실로 전송</span>
+              </label>
+            </div>
+
+            {isGlobal && (
+              <div className="flex items-center justify-end gap-1 flex-wrap">
+                <span className="text-[11px] font-bold text-slate-400 mr-1">대상 학년:</span>
+                <button
+                  type="button"
+                  onClick={() => setTargetGrades([])}
+                  className={`px-2.5 py-1 rounded-md border text-[11px] font-bold cursor-pointer ${
+                    targetGrades.length === 0
+                      ? 'bg-indigo-600 text-white border-indigo-400'
+                      : 'bg-[#1a1a1a] text-slate-400 border-white/10'
+                  }`}
+                >
+                  전체
+                </button>
+                {gradeArray.map((grade) => {
+                  const selected = targetGrades.includes(grade);
+                  return (
+                    <button
+                      key={grade}
+                      type="button"
+                      onClick={() => {
+                        if (selected) {
+                          setTargetGrades(targetGrades.filter((g) => g !== grade));
+                        } else {
+                          const next = [...targetGrades, grade].sort();
+                          setTargetGrades(next.length === maxGrade ? [] : next);
+                        }
+                      }}
+                      className={`px-2 py-1 rounded-md border text-[11px] font-bold cursor-pointer ${
+                        selected
+                          ? 'bg-indigo-600 text-white border-indigo-400'
+                          : 'bg-[#1a1a1a] text-slate-400 border-white/10'
+                      }`}
+                    >
+                      {grade}학년
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {statusMsg && (
+            <div className="text-xs font-bold text-rose-300 bg-rose-950/60 border border-rose-500/40 px-3 py-2 rounded-xl">
+              ⚠️ {statusMsg}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+            <button
+              type="button"
+              onClick={handleOpenLinkNow}
+              disabled={!isLinkValid}
+              className="py-3.5 px-4 bg-[#222] hover:bg-[#2d2d2d] disabled:opacity-40 text-white font-bold rounded-xl text-xs sm:text-sm flex items-center justify-center gap-2 border border-white/15 cursor-pointer disabled:cursor-not-allowed transition-colors"
+            >
+              <ExternalLink size={16} className="text-emerald-400 shrink-0" />
+              <span>크롬/엣지에서 바로 열기</span>
+            </button>
+
+            <button
+              type="submit"
+              disabled={!isLinkValid}
+              className="py-3.5 px-4 bg-gradient-to-r from-rose-600 to-red-600 hover:from-rose-500 hover:to-red-500 disabled:opacity-40 text-white font-black rounded-xl text-xs sm:text-sm flex items-center justify-center gap-2 shadow-[0_0_18px_rgba(225,29,72,0.35)] active:scale-95 cursor-pointer disabled:cursor-not-allowed transition-all"
+            >
+              <Send size={16} className="shrink-0" />
+              <span>{mode === 'classroom' && !isGlobal ? '이 전자칠판에 링크 띄우기' : `${targetClassLabel} 링크 전송`}</span>
+            </button>
+          </div>
+        </form>
+      ) : (
+        <form onSubmit={handleSubmitQr} className="space-y-4">
+          <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-start">
+            <div className="md:col-span-7 space-y-3">
+              <div className="space-y-1.5">
+                <label className="text-xs font-bold text-slate-300 flex items-center gap-1.5">
+                  <QrCode size={14} className="text-purple-400" />
+                  QR 코드로 변환할 링크(URL) 또는 내용
+                </label>
+                <textarea
+                  value={qrValue}
+                  onChange={(e) => {
+                    setQrValue(e.target.value);
+                    if (statusMsg) setStatusMsg('');
+                  }}
+                  placeholder="예: https://forms.gle/... 또는 패들렛/카훗/유튜브 링크, 안내 문구"
+                  className="w-full h-24 bg-[#111] border border-white/20 rounded-xl p-3.5 text-sm font-bold text-white outline-none focus:border-purple-400 resize-none leading-relaxed"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-xs font-bold text-slate-400">
+                  전자칠판 상단 안내 제목 <span className="text-slate-500">(선택)</span>
+                </label>
+                <input
+                  type="text"
+                  value={qrTitle}
+                  onChange={(e) => setQrTitle(e.target.value)}
+                  placeholder="예: 스마트폰으로 QR을 스캔해 설문에 참여하세요!"
+                  className="w-full bg-[#111] border border-white/15 rounded-xl px-4 py-2.5 text-sm font-bold text-white outline-none focus:border-purple-400"
+                />
+              </div>
+            </div>
+
+            {/* 실시간 QR 미리보기 */}
+            <div className="md:col-span-5 bg-[#111] border border-purple-500/30 rounded-2xl p-4 flex flex-col items-center justify-center text-center min-h-[210px]">
+              {trimmedQr ? (
+                <>
+                  <QrCodeImage
+                    value={isQrUrl ? normalizeShareUrl(trimmedQr) : trimmedQr}
+                    size={164}
+                  />
+                  <span className="text-[11px] font-bold text-purple-300 mt-2.5 truncate max-w-full">
+                    {qrTitle.trim() || '실시간 QR 미리보기'}
+                  </span>
+                </>
+              ) : (
+                <div className="flex flex-col items-center gap-2 text-slate-500">
+                  <QrCode size={42} className="opacity-40" />
+                  <span className="text-xs font-bold">주소를 입력하면<br />QR이 즉시 생성됩니다</span>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* 공통 전송 옵션 */}
+          <div className="space-y-2.5 pt-2 border-t border-white/10">
+            <div className="flex items-center justify-between flex-wrap gap-2">
+              <span className="text-xs font-bold text-slate-400 flex items-center gap-1.5">
+                <Clock size={13} className="text-amber-400" /> 화면 유지 시간
+              </span>
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {[
+                  { val: 0, label: '닫을 때까지 유지' },
+                  { val: 60, label: '1분' },
+                  { val: 180, label: '3분' },
+                  { val: 300, label: '5분' },
+                ].map((opt) => (
+                  <button
+                    key={opt.val}
+                    type="button"
+                    onClick={() => setDuration(opt.val)}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
+                      duration === opt.val
+                        ? 'bg-amber-500 text-black font-black shadow'
+                        : 'bg-white/5 hover:bg-white/10 text-slate-300 border border-white/10'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between flex-wrap gap-2">
+              <label className="flex items-center gap-1.5 cursor-pointer text-amber-400 bg-amber-950/40 px-2.5 py-1.5 rounded-xl border border-amber-500/30">
+                <input
+                  type="checkbox"
+                  checked={forcePopup}
+                  onChange={(e) => setForcePopup(e.target.checked)}
+                  className="w-3.5 h-3.5 accent-amber-500 cursor-pointer"
+                />
+                <span className="text-[11px] font-bold">⚡ 수업 중에도 즉시 띄우기</span>
+              </label>
+
+              <label className="flex items-center gap-1.5 cursor-pointer text-emerald-400 bg-emerald-950/40 px-2.5 py-1.5 rounded-xl border border-emerald-500/30">
+                <input
+                  type="checkbox"
+                  checked={isGlobal}
+                  onChange={(e) => setIsGlobal(e.target.checked)}
+                  className="w-3.5 h-3.5 accent-emerald-500 cursor-pointer"
+                />
+                <span className="text-[11px] font-bold">전체 교실로 전송</span>
+              </label>
+            </div>
+
+            {isGlobal && (
+              <div className="flex items-center justify-end gap-1 flex-wrap">
+                <span className="text-[11px] font-bold text-slate-400 mr-1">대상 학년:</span>
+                <button
+                  type="button"
+                  onClick={() => setTargetGrades([])}
+                  className={`px-2.5 py-1 rounded-md border text-[11px] font-bold cursor-pointer ${
+                    targetGrades.length === 0
+                      ? 'bg-indigo-600 text-white border-indigo-400'
+                      : 'bg-[#1a1a1a] text-slate-400 border-white/10'
+                  }`}
+                >
+                  전체
+                </button>
+                {gradeArray.map((grade) => {
+                  const selected = targetGrades.includes(grade);
+                  return (
+                    <button
+                      key={grade}
+                      type="button"
+                      onClick={() => {
+                        if (selected) {
+                          setTargetGrades(targetGrades.filter((g) => g !== grade));
+                        } else {
+                          const next = [...targetGrades, grade].sort();
+                          setTargetGrades(next.length === maxGrade ? [] : next);
+                        }
+                      }}
+                      className={`px-2 py-1 rounded-md border text-[11px] font-bold cursor-pointer ${
+                        selected
+                          ? 'bg-indigo-600 text-white border-indigo-400'
+                          : 'bg-[#1a1a1a] text-slate-400 border-white/10'
+                      }`}
+                    >
+                      {grade}학년
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {statusMsg && (
+            <div className="text-xs font-bold text-rose-300 bg-rose-950/60 border border-rose-500/40 px-3 py-2 rounded-xl">
+              ⚠️ {statusMsg}
+            </div>
+          )}
+
+          <div className={`grid grid-cols-1 ${onPreviewLocal ? 'sm:grid-cols-2' : ''} gap-2.5 pt-1`}>
+            {onPreviewLocal && (
+              <button
+                type="button"
+                onClick={handlePreviewQrHere}
+                disabled={!trimmedQr}
+                className="py-3.5 px-4 bg-[#222] hover:bg-[#2d2d2d] disabled:opacity-40 text-white font-bold rounded-xl text-xs sm:text-sm flex items-center justify-center gap-2 border border-white/15 cursor-pointer disabled:cursor-not-allowed transition-colors"
+              >
+                <Maximize2 size={16} className="text-purple-400 shrink-0" />
+                <span>이 화면에 크게 띄우기</span>
+              </button>
+            )}
+
+            <button
+              type="submit"
+              disabled={!trimmedQr}
+              className="py-3.5 px-4 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 disabled:opacity-40 text-white font-black rounded-xl text-xs sm:text-sm flex items-center justify-center gap-2 shadow-[0_0_18px_rgba(147,51,234,0.35)] active:scale-95 cursor-pointer disabled:cursor-not-allowed transition-all"
+            >
+              <QrCode size={16} className="shrink-0" />
+              <span>{mode === 'classroom' && !isGlobal ? '이 전자칠판에 QR 띄우기' : `${targetClassLabel} QR 화면 전송`}</span>
+            </button>
+          </div>
+        </form>
+      )}
+    </div>
+  );
+};
+
+export const MediaSharePopupContent: React.FC<{
+  media: MediaSharePayload;
+  popupStyles: {
+    hex: string;
+    bgDark: string;
+    bgBadge: string;
+    textBadge: string;
+    textMain: string;
+    shadow: string;
+    icon: string;
+  };
+  onAfterOpenBrowser?: () => void;
+}> = ({ media, popupStyles, onAfterOpenBrowser }) => {
+  const [copied, setCopied] = useState(false);
+
+  const linkTarget = media.url ? normalizeShareUrl(media.url) : '';
+  const youtubeId = linkTarget ? extractYouTubeVideoId(linkTarget) : null;
+  const qrContent = media.qrValue || linkTarget;
+
+  const handleOpen = async () => {
+    if (!linkTarget) return;
+    await openUrlInSystemBrowser(linkTarget);
+    if (onAfterOpenBrowser) onAfterOpenBrowser();
+  };
+
+  const handleCopy = async () => {
+    const textToCopy = linkTarget || qrContent;
+    if (!textToCopy) return;
+    try {
+      await navigator.clipboard.writeText(textToCopy);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      // ignore clipboard errors on non-https environments
+    }
+  };
+
+  if (media.type === 'qr') {
+    return (
+      <div className="w-full flex flex-col items-center gap-5 relative z-10 py-2">
+        <div
+          className="inline-flex items-center gap-2 px-6 py-2 rounded-full border-2 text-lg font-black shadow-sm"
+          style={{
+            backgroundColor: popupStyles.bgBadge,
+            borderColor: `${popupStyles.hex}45`,
+            color: popupStyles.textBadge,
+          }}
+        >
+          <QrCode size={22} />
+          <span>스마트폰 카메라로 QR 코드를 스캔하세요</span>
+        </div>
+
+        {media.title && (
+          <h3
+            className="text-3xl md:text-4xl font-black tracking-tight break-keep text-center max-w-3xl"
+            style={{ color: popupStyles.textMain }}
+          >
+            {media.title}
+          </h3>
+        )}
+
+        <div className="bg-white p-5 rounded-[2rem] shadow-2xl border-4 border-slate-900/10 flex flex-col items-center">
+          <QrCodeImage value={qrContent} size={340} className="!p-1 !shadow-none" />
+        </div>
+
+        <div className="flex flex-col items-center gap-3 w-full max-w-2xl">
+          <div
+            className="w-full px-5 py-2.5 rounded-2xl border text-sm md:text-base font-mono font-bold truncate text-center"
+            style={{
+              backgroundColor: '#ffffffc8',
+              borderColor: `${popupStyles.hex}30`,
+              color: popupStyles.textMain,
+            }}
+            title={qrContent}
+          >
+            {qrContent}
+          </div>
+
+          <div className="flex items-center justify-center gap-3 flex-wrap">
+            {linkTarget && (
+              <button
+                type="button"
+                onClick={handleOpen}
+                className="px-7 py-3.5 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white font-black rounded-2xl text-lg flex items-center gap-2.5 shadow-xl active:scale-95 cursor-pointer transition-all"
+              >
+                <ExternalLink size={22} />
+                <span>크롬/엣지에서 바로 열기</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={handleCopy}
+              className="px-5 py-3.5 bg-slate-900/10 hover:bg-slate-900/20 font-bold rounded-2xl text-sm flex items-center gap-2 cursor-pointer transition-colors"
+              style={{ color: popupStyles.textMain }}
+            >
+              {copied ? <Check size={18} className="text-emerald-600" /> : <Copy size={18} />}
+              <span>{copied ? '복사됨!' : '주소 복사'}</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // type === 'link'
+  return (
+    <div className="w-full flex flex-col items-center gap-6 relative z-10 py-2">
+      <div
+        className="inline-flex items-center gap-2 px-6 py-2 rounded-full border-2 text-lg font-black shadow-sm"
+        style={{
+          backgroundColor: popupStyles.bgBadge,
+          borderColor: `${popupStyles.hex}45`,
+          color: popupStyles.textBadge,
+        }}
+      >
+        {youtubeId ? <Youtube size={24} /> : <Globe size={22} />}
+        <span>{youtubeId ? '유튜브 영상 링크가 도착했습니다' : '웹 링크가 도착했습니다'}</span>
+      </div>
+
+      {media.title && (
+        <h3
+          className="text-3xl md:text-4xl font-black tracking-tight break-keep text-center max-w-3xl"
+          style={{ color: popupStyles.textMain }}
+        >
+          {media.title}
+        </h3>
+      )}
+
+      <div className="w-full max-w-3xl flex flex-col md:flex-row items-center justify-center gap-6">
+        {/* 클릭 가능한 링크 카드 */}
+        <button
+          type="button"
+          onClick={handleOpen}
+          className="group flex-1 w-full bg-white rounded-3xl border-[3px] p-4 shadow-xl hover:shadow-2xl hover:scale-[1.01] active:scale-[0.99] transition-all cursor-pointer text-left flex flex-col gap-3"
+          style={{ borderColor: `${popupStyles.hex}45` }}
+          title="클릭하면 전자칠판의 크롬/엣지 브라우저에서 바로 실행됩니다"
+        >
+          {youtubeId ? (
+            <div className="relative w-full aspect-video rounded-2xl overflow-hidden bg-slate-900">
+              <img
+                src={`https://img.youtube.com/vi/${youtubeId}/hqdefault.jpg`}
+                alt="YouTube Preview"
+                className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+              />
+              <div className="absolute inset-0 bg-black/30 group-hover:bg-black/15 transition-colors flex items-center justify-center">
+                <div className="w-20 h-14 rounded-2xl bg-red-600/95 text-white flex items-center justify-center shadow-2xl group-hover:scale-110 transition-transform">
+                  <Youtube size={36} />
+                </div>
+              </div>
+              <div className="absolute bottom-3 right-3 px-3 py-1 rounded-full bg-black/75 text-white text-xs font-black flex items-center gap-1.5">
+                <Sparkles size={13} className="text-amber-300" />
+                클릭하여 브라우저로 재생
+              </div>
+            </div>
+          ) : (
+            <div className="w-full py-10 px-6 rounded-2xl bg-slate-100 border border-slate-200 flex flex-col items-center justify-center gap-3 text-center">
+              <div
+                className="w-16 h-16 rounded-2xl flex items-center justify-center text-white shadow-lg"
+                style={{ backgroundColor: popupStyles.hex }}
+              >
+                <Globe size={34} />
+              </div>
+              <div className="text-xl font-black text-slate-800">{getDisplayDomain(linkTarget)}</div>
+              <div className="text-xs font-bold text-slate-500">터치하거나 클릭하면 크롬/엣지에서 열립니다</div>
+            </div>
+          )}
+
+          <div className="flex items-center justify-between gap-2 px-1">
+            <span className="text-sm font-mono font-bold text-slate-600 truncate flex-1">
+              {linkTarget}
+            </span>
+            <span className="text-xs font-black text-blue-600 shrink-0 flex items-center gap-1">
+              바로 열기 <ExternalLink size={14} />
+            </span>
+          </div>
+        </button>
+
+        {/* 함께 표시하는 QR 코드 */}
+        {media.includeQr && qrContent && (
+          <div className="bg-white p-4 rounded-3xl shadow-xl border-2 border-slate-200 flex flex-col items-center gap-2 shrink-0">
+            <QrCodeImage value={qrContent} size={200} className="!p-1 !shadow-none" />
+            <span className="text-xs font-black text-slate-700 flex items-center gap-1">
+              <QrCode size={14} className="text-purple-600" />
+              모바일 스캔용 QR
+            </span>
+          </div>
+        )}
+      </div>
+
+      {/* 초대형 브라우저 실행 버튼 */}
+      <div className="flex items-center justify-center gap-3 flex-wrap w-full">
+        <button
+          type="button"
+          onClick={handleOpen}
+          className="px-10 py-5 bg-gradient-to-r from-red-600 via-rose-600 to-orange-500 hover:brightness-110 text-white font-black rounded-2xl text-2xl flex items-center gap-3 shadow-2xl active:scale-95 cursor-pointer transition-all"
+        >
+          <ExternalLink size={28} strokeWidth={2.75} />
+          <span>크롬 / 엣지 브라우저로 바로 실행</span>
+        </button>
+        <button
+          type="button"
+          onClick={handleCopy}
+          className="px-5 py-5 bg-slate-900/10 hover:bg-slate-900/20 font-bold rounded-2xl text-base flex items-center gap-2 cursor-pointer transition-colors"
+          style={{ color: popupStyles.textMain }}
+        >
+          {copied ? <Check size={20} className="text-emerald-600" /> : <Copy size={20} />}
+          <span>{copied ? '복사됨!' : '링크 복사'}</span>
+        </button>
+      </div>
+    </div>
+  );
+};
+
+export const LocalMediaPreviewModal: React.FC<{
+  media: MediaSharePayload | null;
+  onClose: () => void;
+}> = ({ media, onClose }) => {
+  if (!media) return null;
+  const popupStyles = {
+    hex: media.type === 'qr' ? '#7e22ce' : '#e11d48',
+    bgDark: media.type === 'qr' ? '#faf5ff' : '#fff1f2',
+    bgBadge: media.type === 'qr' ? '#f3e8ff' : '#ffe4e6',
+    textBadge: media.type === 'qr' ? '#7e22ce' : '#e11d48',
+    textMain: media.type === 'qr' ? '#4c1d95' : '#881337',
+    shadow: media.type === 'qr' ? 'rgba(126,34,206,0.3)' : 'rgba(225,29,72,0.3)',
+    icon: media.type === 'qr' ? '#7e22ce' : '#e11d48',
+  };
+
+  return (
+    <div
+      onClick={onClose}
+      className="fixed inset-0 bg-black/80 backdrop-blur-md z-50 flex items-center justify-center p-6 cursor-pointer"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="relative w-full max-w-4xl p-8 md:p-10 border-[6px] rounded-[2rem] flex flex-col items-center text-center overflow-hidden cursor-default"
+        style={{
+          backgroundColor: popupStyles.bgDark,
+          borderColor: popupStyles.hex,
+          boxShadow: `0 20px 80px ${popupStyles.shadow}`,
+        }}
+      >
+        <MediaSharePopupContent media={media} popupStyles={popupStyles} />
+        <button
+          type="button"
+          onClick={onClose}
+          className="mt-6 px-10 py-4 text-white font-black rounded-2xl text-lg flex items-center gap-2 cursor-pointer active:scale-95 hover:brightness-110 shadow-lg"
+          style={{ backgroundColor: popupStyles.hex }}
+        >
+          <X size={22} strokeWidth={3} />
+          닫기
+        </button>
+      </div>
+    </div>
+  );
+};

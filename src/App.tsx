@@ -2,7 +2,8 @@ import React, { useState, useEffect, useRef } from 'react';
 import * as XLSX from 'xlsx';
 import { callUnifiedAi } from './lib/gemini';
 import { motion, AnimatePresence } from 'motion/react';
-import { Bell, Clock, Settings, X, Calendar, Utensils, BookOpen, Volume2, ShieldAlert, LogOut, Send, Monitor, Smartphone, Wrench, ArrowLeft, CheckCircle2, User, MapPin, Layers, Plus, Trash2, Edit3, Upload, FileText, Image as ImageIcon, Database, Key, Lock, Loader2, Maximize, Minimize, Moon, RefreshCw, Save, ChevronLeft, ChevronRight, Eye, EyeOff } from 'lucide-react';
+import { Bell, Clock, Settings, X, Calendar, Utensils, BookOpen, Volume2, ShieldAlert, LogOut, Send, Monitor, Smartphone, Wrench, ArrowLeft, CheckCircle2, User, MapPin, Layers, Plus, Trash2, Edit3, Upload, FileText, Image as ImageIcon, Database, Key, Lock, Loader2, Maximize, Minimize, Moon, RefreshCw, Save, ChevronLeft, ChevronRight, Eye, EyeOff, Link2, QrCode, ExternalLink, Youtube } from 'lucide-react';
+import { MediaSharePayload, MediaSharePanel, MediaSharePopupContent, LocalMediaPreviewModal } from './components/MediaShareTools';
 
 // 🔥 Firebase 실시간 통신 모듈 불러오기
 import { initializeApp } from 'firebase/app';
@@ -32,7 +33,7 @@ try {
   console.warn("Firebase 연결 실패:", e);
 }
 
-export const APP_VERSION = 'v1.3.6';
+export const APP_VERSION = 'v1.3.7';
 
 export const getTodayDateKey = (d: Date = new Date()) => {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -283,31 +284,58 @@ export default function App() {
   const [appEnvMode, setAppEnvMode] = useState<'all' | 'office' | 'class'>(initialMode);
   
   const [updateAvailable, setUpdateAvailable] = useState<{isAvailable: boolean, latest: string, url: string} | null>(null);
+  const [autoUpdateStatus, setAutoUpdateStatus] = useState<{ status: string; version?: string; message?: string } | null>(null);
 
   useEffect(() => {
+    const ipc = (window as any).electron?.ipcRenderer;
+    if (ipc?.on) {
+      ipc.on('auto-update-status', (payload: any) => {
+        if (!payload) return;
+        if (payload.status === 'error') {
+          setAutoUpdateStatus(null);
+        } else {
+          setAutoUpdateStatus(payload);
+        }
+      });
+    }
+  }, []);
+
+  useEffect(() => {
+    const compareSemver = (latest: string, current: string) => {
+      const latestParts = String(latest || '').replace(/^v/i, '').split('.').map(Number);
+      const currentParts = String(current || '').replace(/^v/i, '').split('.').map(Number);
+      for (let i = 0; i < 3; i++) {
+        if ((latestParts[i] || 0) > (currentParts[i] || 0)) return true;
+        if ((latestParts[i] || 0) < (currentParts[i] || 0)) return false;
+      }
+      return false;
+    };
+
     const checkForUpdates = async () => {
       try {
         const response = await fetch('https://schoolcall.pages.dev/version.json?t=' + new Date().getTime());
         const data = await response.json();
-        
-        const currentParts = APP_VERSION.replace('v', '').split('.').map(Number);
-        const latestParts = data.latestVersion.replace('v', '').split('.').map(Number);
-        
-        let isNewer = false;
-        for(let i=0; i<3; i++) {
-            if ((latestParts[i] || 0) > (currentParts[i] || 0)) { isNewer = true; break; }
-            if ((latestParts[i] || 0) < (currentParts[i] || 0)) { break; }
+
+        const isWebNewer = compareSemver(data.latestVersion, APP_VERSION);
+        let isExeNewer = false;
+
+        const ipc = (window as any).electron?.ipcRenderer;
+        if (ipc?.invoke) {
+          try {
+            const exeVer = await ipc.invoke('get-app-version');
+            if (exeVer && compareSemver(data.latestVersion, String(exeVer))) {
+              isExeNewer = true;
+            }
+          } catch (e) {}
         }
 
-        if (isNewer) {
-          // viewMode(또는 appEnvMode)에 따라 각자 다른 URL을 적용
-          // 만약 version.json에 모드별 URL이 없다면 기본 downloadUrl 사용
+        if (isWebNewer || isExeNewer) {
           let finalUrl = data.downloadUrl;
           if (appEnvMode === 'class' && data.downloadUrlClass) {
             finalUrl = data.downloadUrlClass;
           } else if (appEnvMode === 'office' && data.downloadUrlOffice) {
             finalUrl = data.downloadUrlOffice;
-          } else if (appEnvMode === 'remote' && data.downloadUrlOffice) {
+          } else if ((appEnvMode as string) === 'remote' && data.downloadUrlOffice) {
             finalUrl = data.downloadUrlOffice;
           }
 
@@ -318,7 +346,7 @@ export default function App() {
           });
 
           // 💡 새 웹 버전 배포 감지 시 교실 알림판 자동 새로고침
-          if (viewModeRef.current !== 'remote' && viewModeRef.current !== 'admin') {
+          if (isWebNewer && viewModeRef.current !== 'remote' && viewModeRef.current !== 'admin') {
             window.location.reload();
           }
         }
@@ -332,14 +360,36 @@ export default function App() {
   }, []);
 
   const renderUpdateBadge = () => {
+    if (autoUpdateStatus && (autoUpdateStatus.status === 'downloading' || autoUpdateStatus.status === 'installing')) {
+      return (
+        <span
+          className="ml-2 inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40 text-[10px] font-bold animate-pulse"
+          style={{ WebkitAppRegion: "no-drag" } as any}
+        >
+          <span>⚡ {autoUpdateStatus.message || `업데이트 진행 중 (${autoUpdateStatus.version})`}</span>
+        </span>
+      );
+    }
     if (!updateAvailable?.isAvailable) return null;
+    const handleUpdateClick = async (e: React.MouseEvent<HTMLAnchorElement>) => {
+      const ipc = (window as any).electron?.ipcRenderer;
+      if (ipc?.invoke) {
+        try {
+          e.preventDefault();
+          const res = await ipc.invoke('trigger-auto-update');
+          if (res?.updated) return;
+        } catch (err) {}
+        window.open(updateAvailable.url, '_blank', 'noopener,noreferrer');
+      }
+    };
     return (
       <a 
         href={updateAvailable.url} 
         target="_blank" 
         rel="noopener noreferrer"
-        className="ml-2 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-red-500/20 text-red-400 border border-red-500/30 text-[10px] font-bold animate-pulse hover:bg-red-500/30 transition-colors"
-        title="새로운 설치 파일(.exe) 다운로드"
+        onClick={handleUpdateClick}
+        className="ml-2 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-red-500/20 text-red-400 border border-red-500/30 text-[10px] font-bold animate-pulse hover:bg-red-500/30 transition-colors cursor-pointer"
+        title="클릭하여 최신 버전 자동 업데이트 또는 설치 파일(.exe) 다운로드"
         style={{ WebkitAppRegion: "no-drag" } as any}
       >
         <span>🚀 업데이트: {updateAvailable.latest}</span>
@@ -593,7 +643,7 @@ export default function App() {
 
   const [announcement, setAnnouncement] = useState('');
   const [isPopupOpen, setIsPopupOpen] = useState(false);
-  const [pendingAnnouncements, setPendingAnnouncements] = useState<{id: string, text: string, time: number, duration?: number}[]>(() => {
+  const [pendingAnnouncements, setPendingAnnouncements] = useState<{id: string, text: string, time: number, duration?: number, color?: string, media?: MediaSharePayload | null}[]>(() => {
     try {
       const saved = localStorage.getItem('pending_announcements_queue');
       if (saved) {
@@ -618,6 +668,9 @@ export default function App() {
   });
   const [currentAnnouncementDuration, setCurrentAnnouncementDuration] = useState<number | null>(null);
   const [currentAnnouncementColor, setCurrentAnnouncementColor] = useState<string>('rose');
+  const [currentAnnouncementMedia, setCurrentAnnouncementMedia] = useState<MediaSharePayload | null>(null);
+  const [classroomMediaModal, setClassroomMediaModal] = useState<{ isOpen: boolean; tab: 'link' | 'qr' }>({ isOpen: false, tab: 'link' });
+  const [remoteLocalMediaPreview, setRemoteLocalMediaPreview] = useState<MediaSharePayload | null>(null);
   const [popupCountdown, setPopupCountdown] = useState<number | null>(null);
   const [sendSuccessToast, setSendSuccessToast] = useState(false);
   const [sendSuccessMessage, setSendSuccessMessage] = useState<string>('전송 완료! 교실 알림판에 팝업이 표시됩니다.');
@@ -904,6 +957,7 @@ export default function App() {
       // 1. 어제 보낸 호출/전달사항 및 알림 대기열 초기화
       lastSyncTimeRef.current = 0;
       setAnnouncement('');
+      setCurrentAnnouncementMedia(null);
       setIsPopupOpen(false);
       setPendingAnnouncements([]);
       try { localStorage.removeItem('pending_announcements_queue'); } catch(e) {}
@@ -1827,6 +1881,7 @@ export default function App() {
     // 학급 전환 또는 진입 시 이전 학급/과거 전달사항 잔상이 남지 않도록 즉시 초기화
     lastSyncTimeRef.current = 0;
     setAnnouncement('');
+    setCurrentAnnouncementMedia(null);
     setIsPopupOpen(false);
 
     const classKey = `${schoolConfig.currentGrade}-${schoolConfig.currentClass}`;
@@ -1892,15 +1947,23 @@ export default function App() {
           return;
         }
         const incomingText = (filteredText || '').trim();
+        const incomingMedia: MediaSharePayload | null =
+          data.media && (data.media.type === 'link' || data.media.type === 'qr')
+            ? data.media
+            : null;
         
-        const msgDuration = Number(data.duration) || 60;
-        const isRecent = (now - msgTime) < (msgDuration * 1000);
+        const hasExplicitDuration = data.duration !== undefined && data.duration !== null;
+        const msgDuration = hasExplicitDuration ? Number(data.duration) : 60;
+        const isRecent = msgDuration === 0
+          ? (now - msgTime) < (30 * 60 * 1000)
+          : (now - msgTime) < (msgDuration * 1000);
 
         // 명시적 초기화(빈 문자열 전송) 처리
-        if (!incomingText || incomingText === DEFAULT_EMPTY_ANNOUNCEMENT) {
+        if ((!incomingText || incomingText === DEFAULT_EMPTY_ANNOUNCEMENT) && !incomingMedia) {
           if (msgTime >= (lastSyncTimeRef.current || 0)) {
             lastSyncTimeRef.current = msgTime;
             setAnnouncement('');
+            setCurrentAnnouncementMedia(null);
             setIsPopupOpen(false);
             setPendingAnnouncements([]);
             try { localStorage.removeItem('pending_announcements_queue'); } catch(e) {}
@@ -1913,6 +1976,7 @@ export default function App() {
           // 여러 초기 동기화 중 오늘 날짜의 가장 최신 메시지만 표시되도록 시간 비교
           if (msgTime >= (lastSyncTimeRef.current || 0)) {
             setAnnouncement(incomingText);
+            setCurrentAnnouncementMedia(incomingMedia);
             lastSyncTimeRef.current = msgTime;
 
             // 유효 시간 내의 최근 메시지인 경우 팝업 활성화
@@ -1924,10 +1988,10 @@ export default function App() {
               playNeonAlertSound();
             }
           }
-        } else if (msgTime > (lastSyncTimeRef.current || 0) || (!isPopupOpen && incomingText && isRecent && msgTime > (lastSyncTimeRef.current || 0))) {
+        } else if (msgTime > (lastSyncTimeRef.current || 0) || (!isPopupOpen && (incomingText || incomingMedia) && isRecent && msgTime > (lastSyncTimeRef.current || 0))) {
           lastSyncTimeRef.current = msgTime;
 
-          if (data.duration) {
+          if (hasExplicitDuration) {
             setCurrentAnnouncementDuration(Number(data.duration));
           } else {
             setCurrentAnnouncementDuration(null);
@@ -1946,7 +2010,7 @@ export default function App() {
             console.log("현재 수업 시간이므로 알림이 예약 대기열에 저장되었습니다. 쉬는 시간에 자동 표시됩니다.");
             setPendingAnnouncements(prev => {
               if (!prev.some(a => a.id === msgTime.toString())) {
-                const updated = [...prev, { id: msgTime.toString(), text: incomingText, time: msgTime, duration: data.duration, color: data.color || 'rose' }];
+                const updated = [...prev, { id: msgTime.toString(), text: incomingText, time: msgTime, duration: hasExplicitDuration ? Number(data.duration) : undefined, color: data.color || 'rose', media: incomingMedia }];
                 try { localStorage.setItem('pending_announcements_queue', JSON.stringify(updated)); } catch(e) {}
                 return updated;
               }
@@ -1957,14 +2021,24 @@ export default function App() {
           }
 
           const targetClassKey = `${schoolConfig.currentGrade}-${schoolConfig.currentClass}`;
-          const currentTimeout = data.duration 
-            || (classPopupTimeouts[targetClassKey] !== undefined ? classPopupTimeouts[targetClassKey] : (schoolConfig.popupTimeout || 60));
+          const currentTimeout = hasExplicitDuration
+            ? Number(data.duration)
+            : (classPopupTimeouts[targetClassKey] !== undefined ? classPopupTimeouts[targetClassKey] : (schoolConfig.popupTimeout || 60));
           
           setAnnouncement(incomingText);
+          setCurrentAnnouncementMedia(incomingMedia);
           setIsPopupOpen(true);
           setIsExited(false);
           playNeonAlertSound(); 
-          speakAnnouncementText(incomingText);
+          if (incomingMedia) {
+            speakAnnouncementText(
+              incomingMedia.type === 'qr'
+                ? '전자칠판에 QR 코드가 도착했습니다.'
+                : '전자칠판에 링크가 도착했습니다.'
+            );
+          } else {
+            speakAnnouncementText(incomingText);
+          }
           
           if ((window as any).electron && (window as any).electron.ipcRenderer) {
             (window as any).electron.ipcRenderer.send('trigger-my-call', { timeout: currentTimeout, isClassTime: false });
@@ -2084,7 +2158,7 @@ export default function App() {
         return remaining;
       });
       
-      if (nextAnnouncement.duration) {
+      if (nextAnnouncement.duration !== undefined && nextAnnouncement.duration !== null) {
         setCurrentAnnouncementDuration(Number(nextAnnouncement.duration));
       } else {
         setCurrentAnnouncementDuration(null);
@@ -2096,18 +2170,29 @@ export default function App() {
         setCurrentAnnouncementColor('rose');
       }
 
+      const nextMedia = (nextAnnouncement as any).media || null;
       const targetClassKey = `${schoolConfig.currentGrade}-${schoolConfig.currentClass}`;
-      const currentTimeout = nextAnnouncement.duration 
-        || (classPopupTimeouts[targetClassKey] !== undefined ? classPopupTimeouts[targetClassKey] : (schoolConfig.popupTimeout || 60));
+      const currentTimeout = (nextAnnouncement.duration !== undefined && nextAnnouncement.duration !== null)
+        ? Number(nextAnnouncement.duration)
+        : (classPopupTimeouts[targetClassKey] !== undefined ? classPopupTimeouts[targetClassKey] : (schoolConfig.popupTimeout || 60));
 
       setAnnouncement(nextAnnouncement.text);
+      setCurrentAnnouncementMedia(nextMedia);
       setIsPopupOpen(true);
       setIsExited(false);
       playNeonAlertSound();
-      speakAnnouncementText(nextAnnouncement.text);
+      if (nextMedia) {
+        speakAnnouncementText(
+          nextMedia.type === 'qr'
+            ? '전자칠판에 QR 코드가 도착했습니다.'
+            : '전자칠판에 링크가 도착했습니다.'
+        );
+      } else {
+        speakAnnouncementText(nextAnnouncement.text);
+      }
       
       if ((window as any).electron && (window as any).electron.ipcRenderer) {
-        (window as any).electron.ipcRenderer.send('trigger-my-call', { timeout: currentTimeout, isClassTime: isClassTime() });
+        (window as any).electron.ipcRenderer.send('trigger-my-call', { timeout: currentTimeout, isClassTime: nextMedia ? false : isClassTime() });
       }
     }
   }, [currentTime, pendingAnnouncements, viewMode, isPopupOpen, classPopupTimeouts, schoolConfig.currentGrade, schoolConfig.currentClass, schoolConfig.popupTimeout, schoolConfig.forcePopupDuringClass]);
@@ -2130,14 +2215,24 @@ export default function App() {
   useEffect(() => {
     if (isPopupOpen && viewMode === 'classroom') {
       const classKey = `${schoolConfig.currentGrade}-${schoolConfig.currentClass}`;
-      const effectiveTimeout = currentAnnouncementDuration 
-        || (classPopupTimeouts[classKey] !== undefined ? classPopupTimeouts[classKey] : (schoolConfig.popupTimeout || 60));
-      
-      setPopupCountdown(effectiveTimeout);
+      const effectiveTimeout = currentAnnouncementDuration !== null
+        ? currentAnnouncementDuration
+        : (classPopupTimeouts[classKey] !== undefined ? classPopupTimeouts[classKey] : (schoolConfig.popupTimeout || 60));
 
       if ((window as any).electron && (window as any).electron.ipcRenderer) {
-        (window as any).electron.ipcRenderer.send('trigger-my-call', { timeout: effectiveTimeout, isClassTime: isClassTime() });
+        (window as any).electron.ipcRenderer.send('trigger-my-call', {
+          timeout: effectiveTimeout,
+          isClassTime: currentAnnouncementMedia ? false : isClassTime()
+        });
       }
+
+      // duration === 0 은 선생님이 직접 닫을 때까지 화면 유지 (QR / 유튜브 링크 공유용)
+      if (effectiveTimeout === 0) {
+        setPopupCountdown(null);
+        return;
+      }
+
+      setPopupCountdown(effectiveTimeout);
 
       const timeoutMs = effectiveTimeout * 1000;
       const timer = setTimeout(() => {
@@ -2155,7 +2250,7 @@ export default function App() {
     } else {
       setPopupCountdown(null);
     }
-  }, [isPopupOpen, viewMode, schoolConfig.popupTimeout, schoolConfig.currentGrade, schoolConfig.currentClass, classPopupTimeouts, currentAnnouncementDuration]);
+  }, [isPopupOpen, viewMode, schoolConfig.popupTimeout, schoolConfig.currentGrade, schoolConfig.currentClass, classPopupTimeouts, currentAnnouncementDuration, currentAnnouncementMedia]);
 
   const dateString = `${currentTime.getMonth() + 1}월 ${currentTime.getDate()}일 ${['일', '월', '화', '수', '목', '금', '토'][currentTime.getDay()]}요일`;
   const timeString = currentTime.toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' });
@@ -3813,6 +3908,7 @@ ${joinedStrings}
     if (classKey === `${grade}-${cls}` || isGlobal) {
       localStorage.setItem('class_announcement', msg);
       setAnnouncement(msg);
+      setCurrentAnnouncementMedia(null);
       setCurrentAnnouncementDuration(effectiveTimeout);
       setCurrentAnnouncementColor(finalColor);
     }
@@ -3824,6 +3920,75 @@ ${joinedStrings}
     syncAnnouncement(targetPath, payload);
     setIsGlobalSend(false);
     setIsForcePopupSend(false);
+  };
+
+  const handleSendMediaShare = ({
+    media,
+    duration,
+    forcePopup,
+    isGlobal,
+    targetGrades,
+    color,
+  }: {
+    media: MediaSharePayload;
+    duration: number;
+    forcePopup: boolean;
+    isGlobal: boolean;
+    targetGrades: number[];
+    color: 'rose' | 'blue' | 'emerald' | 'amber' | 'purple';
+  }) => {
+    const grade = schoolConfig.currentGrade || 1;
+    const cls = schoolConfig.currentClass || 1;
+    const classKey = `${grade}-${cls}`;
+    const targetPath = isGlobal ? 'announcements/global' : `announcements/${classKey}`;
+    const nowTime = Date.now();
+    const summaryText =
+      media.type === 'qr'
+        ? `[QR 코드] ${media.title || media.qrValue || ''}`.trim()
+        : `[링크 공유] ${media.title || media.url || ''}`.trim();
+
+    const payload = {
+      text: summaryText,
+      time: nowTime,
+      duration,
+      forcePopup,
+      color,
+      targetClassKey: isGlobal ? null : classKey,
+      perClassStudents: null,
+      targetGrades: isGlobal && targetGrades.length > 0 ? targetGrades : null,
+      media,
+    };
+
+    if (viewMode === 'classroom') {
+      const matchesThisClass =
+        !isGlobal ||
+        targetGrades.length === 0 ||
+        targetGrades.includes(grade);
+      if (matchesThisClass) {
+        lastSyncTimeRef.current = nowTime;
+        setAnnouncement(summaryText);
+        setCurrentAnnouncementMedia(media);
+        setCurrentAnnouncementDuration(duration);
+        setCurrentAnnouncementColor(color);
+        setIsPopupOpen(true);
+        setIsExited(false);
+      }
+    }
+
+    const toastLabel =
+      media.type === 'qr'
+        ? isGlobal
+          ? '📱 QR 코드 화면을 전체 교실 전자칠판으로 전송했습니다!'
+          : `📱 ${grade}학년 ${cls}반 전자칠판에 QR 코드 화면을 띄웠습니다!`
+        : isGlobal
+        ? '🔗 링크를 전체 교실 전자칠판으로 전송했습니다! 클릭하면 브라우저로 실행됩니다.'
+        : `🔗 ${grade}학년 ${cls}반 전자칠판으로 링크를 전송했습니다! 클릭하면 브라우저로 실행됩니다.`;
+
+    setSendSuccessMessage(toastLabel);
+    setSendSuccessToast(true);
+    setTimeout(() => setSendSuccessToast(false), 3500);
+
+    syncAnnouncement(targetPath, payload);
   };
 
   const renderGlobalGradeSelector = () => {
@@ -4770,8 +4935,33 @@ ${joinedStrings}
               </section>
             </div>
 
-            {/* ================= 우측 컬럼: 시간표 알림장/이동수업 장소 메모 + 교시별 일과시간 설정 ================= */}
+            {/* ================= 우측 컬럼: 유튜브·링크/QR 전송 + 시간표 알림장/이동수업 장소 메모 + 교시별 일과시간 설정 ================= */}
             <div className="xl:col-span-6 space-y-6">
+
+              <section className="bg-[#1a1a1a] border border-purple-900/50 rounded-3xl p-6 space-y-4">
+                <div className="flex items-center justify-between flex-wrap gap-2">
+                  <div className="flex items-center gap-2 text-rose-400">
+                    <Youtube size={20} />
+                    <h2 className="font-black text-sm text-white">
+                      유튜브 · 웹 링크 바로 실행 / QR 코드 화면 전송
+                    </h2>
+                  </div>
+                  <span className="text-[11px] font-bold text-purple-300 bg-purple-950/60 border border-purple-500/30 px-2.5 py-1 rounded-lg">
+                    전자칠판 클릭 시 크롬·엣지 바로 실행
+                  </span>
+                </div>
+                <p className="text-xs text-slate-400 break-keep">
+                  유튜브 영상·웹 링크를 입력해 전송하면 교실 전자칠판에서 클릭 한 번으로 크롬/엣지 브라우저가 바로 실행됩니다. QR 코드도 전자칠판에 초대형으로 전송할 수 있습니다.
+                </p>
+                <MediaSharePanel
+                  mode="remote"
+                  currentGrade={schoolConfig.currentGrade || 1}
+                  currentClass={schoolConfig.currentClass || 1}
+                  schoolLevel={schoolConfig.schoolLevel}
+                  onSendMedia={handleSendMediaShare}
+                  onPreviewLocal={(media) => setRemoteLocalMediaPreview(media)}
+                />
+              </section>
               
               <section className="bg-[#1a1a1a] border border-amber-900/40 rounded-3xl p-6 space-y-4 relative z-0">
                 <div className="flex items-center justify-between flex-wrap gap-3">
@@ -4986,6 +5176,11 @@ ${joinedStrings}
             알림장/메모가 전자칠판으로 성공적으로 전송되었습니다!
           </div>
         )}
+
+        <LocalMediaPreviewModal
+          media={remoteLocalMediaPreview}
+          onClose={() => setRemoteLocalMediaPreview(null)}
+        />
       </div>
     );
   }
@@ -6916,6 +7111,20 @@ ${joinedStrings}
             <div className={`text-xs font-semibold tracking-wide ${th.dateText}`}>{dateString}</div>
           </div>
           <div className="flex items-center gap-2" style={{ WebkitAppRegion: 'no-drag' } as any}>
+            <button
+              onClick={() => setClassroomMediaModal({ isOpen: true, tab: 'link' })}
+              className="px-3 py-2.5 rounded-xl bg-rose-900/80 hover:bg-rose-800 text-rose-100 text-xs font-bold border border-rose-500/50 shadow-inner cursor-pointer flex items-center gap-1.5 transition-colors"
+              title="유튜브 등 링크를 입력하여 크롬/엣지로 바로 열거나 전자칠판에 전송"
+            >
+              <Link2 size={15} /> 링크
+            </button>
+            <button
+              onClick={() => setClassroomMediaModal({ isOpen: true, tab: 'qr' })}
+              className="px-3 py-2.5 rounded-xl bg-purple-900/80 hover:bg-purple-800 text-purple-100 text-xs font-bold border border-purple-500/50 shadow-inner cursor-pointer flex items-center gap-1.5 transition-colors"
+              title="QR 코드를 전자칠판 화면에 크게 띄우거나 다른 교실로 전송"
+            >
+              <QrCode size={15} /> QR
+            </button>
             <button 
               onClick={toggleFullScreen}
               className="px-3 py-2.5 rounded-xl bg-blue-950/80 hover:bg-blue-900 text-blue-200 text-xs font-bold border border-blue-700/60 shadow-inner cursor-pointer flex items-center gap-1 transition-colors"
@@ -6924,18 +7133,25 @@ ${joinedStrings}
               {isFullscreen ? <Minimize size={16} /> : <Maximize size={16} />} 
               {isFullscreen ? '원래화면' : '전체화면'}
             </button>
-            {hasActiveAnnouncement(announcement) && (
+            {(hasActiveAnnouncement(announcement) || currentAnnouncementMedia) && (
               <div className="flex items-center gap-1 animate-fade-in">
                 <button 
                   onClick={() => setIsPopupOpen(true)}
                   className="px-3 py-2.5 rounded-l-xl bg-amber-950/80 hover:bg-amber-900 text-amber-200 text-xs font-bold border border-amber-700/60 shadow-inner cursor-pointer flex items-center gap-1"
                   title="현재 전달사항 다시 보기"
                 >
-                  <Bell size={16} /> 전달사항 보기
+                  {currentAnnouncementMedia?.type === 'qr' ? (
+                    <><QrCode size={16} /> QR 보기</>
+                  ) : currentAnnouncementMedia?.type === 'link' ? (
+                    <><ExternalLink size={16} /> 링크 보기</>
+                  ) : (
+                    <><Bell size={16} /> 전달사항 보기</>
+                  )}
                 </button>
                 <button
                   onClick={() => {
                     setAnnouncement('');
+                    setCurrentAnnouncementMedia(null);
                     setIsPopupOpen(false);
                     const classKey = `${schoolConfig.currentGrade}-${schoolConfig.currentClass}`;
                     syncAnnouncement(classKey, { text: '', time: Date.now() });
@@ -7190,24 +7406,35 @@ ${joinedStrings}
                   return remaining;
                 });
                 
-                if (next.duration) {
+                if (next.duration !== undefined && next.duration !== null) {
                   setCurrentAnnouncementDuration(Number(next.duration));
                 } else {
                   setCurrentAnnouncementDuration(null);
                 }
 
+                const nextMedia = (next as any).media || null;
                 const targetClassKey = `${schoolConfig.currentGrade}-${schoolConfig.currentClass}`;
-                const currentTimeout = next.duration 
-                  || (classPopupTimeouts[targetClassKey] !== undefined ? classPopupTimeouts[targetClassKey] : (schoolConfig.popupTimeout || 60));
+                const currentTimeout = (next.duration !== undefined && next.duration !== null)
+                  ? Number(next.duration)
+                  : (classPopupTimeouts[targetClassKey] !== undefined ? classPopupTimeouts[targetClassKey] : (schoolConfig.popupTimeout || 60));
 
                 setAnnouncement(next.text);
+                setCurrentAnnouncementMedia(nextMedia);
                 setIsPopupOpen(true);
                 setIsExited(false);
                 playNeonAlertSound();
-                speakAnnouncementText(next.text);
+                if (nextMedia) {
+                  speakAnnouncementText(
+                    nextMedia.type === 'qr'
+                      ? '전자칠판에 QR 코드가 도착했습니다.'
+                      : '전자칠판에 링크가 도착했습니다.'
+                  );
+                } else {
+                  speakAnnouncementText(next.text);
+                }
                 
                 if ((window as any).electron && (window as any).electron.ipcRenderer) {
-                  (window as any).electron.ipcRenderer.send('trigger-my-call', { timeout: currentTimeout, isClassTime: isClassTime() });
+                  (window as any).electron.ipcRenderer.send('trigger-my-call', { timeout: currentTimeout, isClassTime: nextMedia ? false : isClassTime() });
                 }
               }}
               className="flex-1 py-2 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold rounded-lg transition-colors shadow-md border border-emerald-500 cursor-pointer flex items-center justify-center gap-1.5"
@@ -7218,13 +7445,63 @@ ${joinedStrings}
         </div>
       )}
 
+      {/* 교실 화면 전용: 유튜브·링크 / QR 코드 입력 및 전송 모달 */}
+      {classroomMediaModal.isOpen && (
+        <div
+          onClick={() => setClassroomMediaModal((prev) => ({ ...prev, isOpen: false }))}
+          className="fixed inset-0 bg-black/80 backdrop-blur-md z-50 flex items-center justify-center p-6 cursor-pointer"
+          style={{ WebkitAppRegion: 'no-drag' } as any}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-2xl bg-[#181818] border-2 border-white/15 rounded-3xl p-6 shadow-2xl text-white cursor-default max-h-[90vh] overflow-y-auto"
+          >
+            <div className="flex items-center justify-between mb-4 pb-3 border-b border-white/10">
+              <div className="flex items-center gap-2.5">
+                {classroomMediaModal.tab === 'qr' ? (
+                  <QrCode size={22} className="text-purple-400" />
+                ) : (
+                  <Youtube size={22} className="text-rose-400" />
+                )}
+                <h2 className="text-lg font-black">
+                  교실 전자칠판 링크 실행 · QR 코드 화면 전송
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setClassroomMediaModal((prev) => ({ ...prev, isOpen: false }))}
+                className="p-2 rounded-xl bg-white/10 hover:bg-white/20 text-slate-300 hover:text-white cursor-pointer"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <MediaSharePanel
+              mode="classroom"
+              initialTab={classroomMediaModal.tab}
+              currentGrade={schoolConfig.currentGrade || 1}
+              currentClass={schoolConfig.currentClass || 1}
+              schoolLevel={schoolConfig.schoolLevel}
+              onSendMedia={handleSendMediaShare}
+              onClose={() => setClassroomMediaModal((prev) => ({ ...prev, isOpen: false }))}
+            />
+          </div>
+        </div>
+      )}
+
+      {sendSuccessToast && (
+        <div className="fixed bottom-8 left-1/2 -translate-x-1/2 p-4 px-6 bg-emerald-600 text-white rounded-2xl text-sm font-bold flex items-center gap-3 animate-fade-in shadow-2xl z-50 max-w-2xl text-center">
+          <CheckCircle2 size={20} className="shrink-0" />
+          <span>{sendSuccessMessage}</span>
+        </div>
+      )}
+
       <AnimatePresence>
         {isPopupOpen && (
           <motion.div 
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            onClick={handleClosePopupAndHide} 
+            onClick={() => currentAnnouncementMedia ? setIsPopupOpen(false) : handleClosePopupAndHide()} 
             className="fixed inset-0 bg-black/80 backdrop-blur-md z-50 flex items-center justify-center p-6 cursor-pointer"
             title="클릭하거나 터치하면 팝업이 닫힙니다."
           >
@@ -7232,7 +7509,8 @@ ${joinedStrings}
               const pColor = currentAnnouncementColor || 'rose';
               const popupStyles = getPopupTheme(pColor);
 
-              const isClassTime = getScheduleProgress().type === 'class';
+              const isClassTimeNow = getScheduleProgress().type === 'class';
+              const isMediaPopup = Boolean(currentAnnouncementMedia);
 
               return (
             <motion.div 
@@ -7240,18 +7518,25 @@ ${joinedStrings}
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.8, y: 60 }}
               transition={{ type: "spring", damping: 15, stiffness: 200 }}
-              className={`relative w-full border-[6px] rounded-[2rem] flex flex-col items-center text-center overflow-hidden ${isClassTime ? 'max-w-sm p-6' : 'max-w-4xl p-12'}`}
+              className={`relative w-full border-[6px] rounded-[2rem] flex flex-col items-center text-center overflow-hidden ${isClassTimeNow && !isMediaPopup ? 'max-w-sm p-6' : 'max-w-4xl p-8 md:p-10'}`}
               style={{ backgroundColor: popupStyles.bgDark, borderColor: popupStyles.hex, boxShadow: `0 20px 80px ${popupStyles.shadow}, inset 0 4px 20px #ffffff, inset 0 -8px 30px ${popupStyles.shadow}` }}
               onClick={(e: any) => e.stopPropagation()}
             >
             
-            <div className="flex items-center gap-4 animate-bounce-slow mb-6" style={{ color: popupStyles.icon }}>
-              <ShieldAlert size={48} strokeWidth={2.5} />
-              <h2 className="text-4xl font-black tracking-widest">메시지</h2>
-              <ShieldAlert size={48} strokeWidth={2.5} />
-            </div>
+            {!isMediaPopup && (
+              <div className="flex items-center gap-4 animate-bounce-slow mb-6" style={{ color: popupStyles.icon }}>
+                <ShieldAlert size={48} strokeWidth={2.5} />
+                <h2 className="text-4xl font-black tracking-widest">메시지</h2>
+                <ShieldAlert size={48} strokeWidth={2.5} />
+              </div>
+            )}
 
-            {parsedCall ? (
+            {currentAnnouncementMedia ? (
+              <MediaSharePopupContent
+                media={currentAnnouncementMedia}
+                popupStyles={popupStyles}
+              />
+            ) : parsedCall ? (
               <div className="w-full space-y-8 relative z-10 py-4">
                 {(() => {
                   const targets = parsedCall.target.split(',').map((s: string) => s.trim());
@@ -7310,21 +7595,38 @@ ${joinedStrings}
               </div>
             )}
 
-            <div className="flex flex-col items-center gap-4 w-full mt-8">
-              {popupCountdown !== null && (
+            <div className="flex flex-col items-center gap-4 w-full mt-6">
+              {popupCountdown !== null ? (
                 <div className="flex items-center gap-2 px-5 py-2.5 rounded-full border-[2px] text-sm font-bold font-mono shadow-sm" style={{ backgroundColor: popupStyles.bgBadge, borderColor: `${popupStyles.hex}40`, color: popupStyles.textBadge }}>
                   <Clock size={16} className="animate-pulse" style={{ color: popupStyles.icon }} />
                   <span>자동 닫힘까지 <strong className="text-base font-black" style={{ color: popupStyles.textMain }}>{popupCountdown}</strong>초 남음</span>
                 </div>
+              ) : currentAnnouncementDuration === 0 && (
+                <div className="flex items-center gap-2 px-5 py-2 rounded-full border-[2px] text-sm font-bold shadow-sm" style={{ backgroundColor: popupStyles.bgBadge, borderColor: `${popupStyles.hex}40`, color: popupStyles.textBadge }}>
+                  <Clock size={16} style={{ color: popupStyles.icon }} />
+                  <span>닫기 버튼을 누를 때까지 화면이 유지됩니다</span>
+                </div>
               )}
-              <button 
-                onClick={handleClosePopupAndHide}
-                className="px-12 py-5 text-white font-black rounded-2xl transition-all text-xl flex items-center gap-3 cursor-pointer active:scale-95 hover:brightness-110 shadow-lg"
-                style={{ backgroundColor: popupStyles.hex }}
-              >
-                <X size={28} strokeWidth={3} />
-                확인 (닫기)
-              </button>
+              <div className="flex items-center gap-3 flex-wrap justify-center">
+                <button 
+                  onClick={() => currentAnnouncementMedia ? setIsPopupOpen(false) : handleClosePopupAndHide()}
+                  className="px-12 py-4 text-white font-black rounded-2xl transition-all text-xl flex items-center gap-3 cursor-pointer active:scale-95 hover:brightness-110 shadow-lg"
+                  style={{ backgroundColor: popupStyles.hex }}
+                >
+                  <X size={26} strokeWidth={3} />
+                  확인 (닫기)
+                </button>
+                {currentAnnouncementMedia && (
+                  <button
+                    onClick={handleClosePopupAndHide}
+                    className="px-6 py-4 bg-slate-900/15 hover:bg-slate-900/25 font-bold rounded-2xl transition-all text-base flex items-center gap-2 cursor-pointer"
+                    style={{ color: popupStyles.textMain }}
+                  >
+                    <LogOut size={18} />
+                    바탕화면으로 숨기기
+                  </button>
+                )}
+              </div>
             </div>
             
             </motion.div>

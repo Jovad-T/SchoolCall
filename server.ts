@@ -976,7 +976,7 @@ async function startServer() {
       if (provider === "openrouter") {
         endpoint = "https://openrouter.ai/api/v1/chat/completions";
         targetModel = model || "openai/o3";
-        extraHeaders["HTTP-Referer"] = "https://aistudio.google.com";
+        extraHeaders["HTTP-Referer"] = "https://schoolcall.pages.dev";
         extraHeaders["X-Title"] = "School Smart Blackboard";
       } else if (provider === "groq") {
         endpoint = "https://api.groq.com/openai/v1/chat/completions";
