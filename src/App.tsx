@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import * as XLSX from 'xlsx';
 import { callUnifiedAi } from './lib/gemini';
 import { motion, AnimatePresence } from 'motion/react';
@@ -34,7 +34,103 @@ try {
 }
 
 export const APP_VERSION = 'v1.3.10';
-export const WEB_BUILD_ID = '20261221-7';
+export const WEB_BUILD_ID = '20261221-8';
+
+const AutoFitMealList: React.FC<{
+  mealData: any;
+  emptyText: string;
+  textClassName: string;
+}> = ({ mealData, emptyText, textClassName }) => {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+
+  const items: string[] = React.useMemo(() => {
+    if (!mealData) return [];
+    if (Array.isArray(mealData)) {
+      return mealData.map((s) => String(s || '').trim()).filter(Boolean);
+    }
+    if (typeof mealData === 'string') {
+      return mealData
+        .split('\n')
+        .map((s) => s.trim())
+        .filter(Boolean);
+    }
+    const str = String(mealData).trim();
+    return str ? [str] : [];
+  }, [mealData]);
+
+  const itemsSignature = items.join('\n');
+
+  useLayoutEffect(() => {
+    const container = containerRef.current;
+    const content = contentRef.current;
+    if (!container || !content || items.length === 0) return;
+
+    const fit = () => {
+      const availH = container.clientHeight - 4;
+      const availW = container.clientWidth - 4;
+      if (availH <= 20 || availW <= 20) return;
+
+      let low = 12;
+      let high = 32;
+      let best = low;
+
+      const applySize = (px: number) => {
+        content.style.fontSize = `${px}px`;
+        const gapPx = Math.max(4, Math.round(px * 0.44));
+        content.style.gap = `${gapPx}px`;
+        content.style.lineHeight = px >= 24 ? '1.38' : '1.25';
+      };
+
+      // Binary search largest font size where content fits both vertically & horizontally with zero scroll
+      while (low <= high) {
+        const mid = Math.floor((low + high) / 2);
+        applySize(mid);
+        const fitsH = content.scrollHeight <= availH;
+        const fitsW = content.scrollWidth <= availW;
+        if (fitsH && fitsW) {
+          best = mid;
+          low = mid + 1;
+        } else {
+          high = mid - 1;
+        }
+      }
+      applySize(best);
+    };
+
+    fit();
+    const ro = new ResizeObserver(() => fit());
+    ro.observe(container);
+    return () => ro.disconnect();
+  }, [itemsSignature, items.length]);
+
+  if (items.length === 0) {
+    return (
+      <div className="flex-1 min-h-0 flex items-center justify-center text-center px-2 py-3">
+        <span className="text-emerald-600/60 italic text-sm">{emptyText}</span>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      ref={containerRef}
+      className="flex-1 min-h-0 overflow-hidden flex flex-col items-center justify-center text-center px-2 py-2 w-full"
+    >
+      <div
+        ref={contentRef}
+        className={`font-black tracking-tight break-keep w-full flex flex-col items-center transition-colors duration-1000 ${textClassName}`}
+        style={{ fontSize: '28px', gap: '12px', lineHeight: 1.35 }}
+      >
+        {items.map((item, i) => (
+          <div key={i} className="max-w-full break-keep">
+            {item}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+};
 
 export const getTodayDateKey = (d: Date = new Date()) => {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -7669,11 +7765,11 @@ ${joinedStrings}
                   <Utensils size={14} /> 점심 식단
                 </div>
               </div>
-              <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar flex flex-col items-center justify-evenly text-center px-2 py-3">
-                <div className={`text-2xl xl:text-3xl font-black tracking-tight leading-relaxed break-keep w-full flex flex-col gap-3.5 transition-colors duration-1000 ${th.textMain}`}>
-                  {todayMealsObj?.lunch ? renderMealList(todayMealsObj.lunch) : <span className="text-emerald-600/60 italic text-sm">급식 정보가 없습니다.</span>}
-                </div>
-              </div>
+              <AutoFitMealList
+                mealData={todayMealsObj?.lunch}
+                emptyText="급식 정보가 없습니다."
+                textClassName={th.textMain}
+              />
               <div className="mt-2 text-center shrink-0">
                 <span className={`text-[10px] font-bold tracking-[0.2em] transition-colors duration-1000 ${th.periodText}`}>LUNCH MENU</span>
               </div>
@@ -7686,11 +7782,11 @@ ${joinedStrings}
                   <Moon size={14} /> 저녁 식단
                 </div>
               </div>
-              <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar flex flex-col items-center justify-evenly text-center px-2 py-3">
-                <div className={`text-2xl xl:text-3xl font-black tracking-tight leading-relaxed break-keep w-full flex flex-col gap-3.5 transition-colors duration-1000 ${th.textMain}`}>
-                  {todayMealsObj?.dinner ? renderMealList(todayMealsObj.dinner) : <span className="text-emerald-600/60 italic text-sm">해당 없음</span>}
-                </div>
-              </div>
+              <AutoFitMealList
+                mealData={todayMealsObj?.dinner}
+                emptyText="해당 없음"
+                textClassName={th.textMain}
+              />
               <div className="mt-2 text-center shrink-0">
                 <span className={`text-[10px] font-bold tracking-[0.2em] transition-colors duration-1000 ${th.periodText}`}>DINNER MENU</span>
               </div>

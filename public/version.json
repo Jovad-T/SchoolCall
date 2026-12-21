@@ -1,8 +1,8 @@
 {
   "latestVersion": "v1.3.10",
-  "webBuild": "20261221-7",
+  "webBuild": "20261221-8",
   "downloadUrlClass": "https://github.com/Jovad-T/SchoolCall/releases/download/v1.3.10/SchoolCallApp_Class_Setup_v1.3.10.exe",
   "downloadUrlOffice": "https://github.com/Jovad-T/SchoolCall/releases/download/v1.3.10/SchoolCallApp_Office_Setup_v1.3.10.exe",
   "downloadUrl": "https://github.com/Jovad-T/SchoolCall/releases/latest",
-  "releaseNotes": "3D 과목 아이콘(22종) 및 귀여운 파스텔 와시테이프·접힌 귀퉁이 포스트잇 디자인 적용, Windows 11 자동 업데이트 안정화, 신규 아이콘, 파일 전송 포함"
+  "releaseNotes": "급식 메뉴 글씨 크기·줄간격 자동 맞춤(스크롤 제거), 3D 과목 아이콘 및 귀여운 포스트잇, Windows 11 자동 업데이트 안정화, 파일 전송 포함"
 }
