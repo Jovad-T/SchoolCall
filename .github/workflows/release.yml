@@ -29,9 +29,15 @@ jobs:
         run: npm run lint
 
       - name: Build Classroom Installer (.exe)
+        shell: cmd
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
         run: npm run build:class
 
       - name: Build Office Remote Installer (.exe)
+        shell: cmd
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
         run: npm run build:office
 
       - name: Create GitHub Release and Upload Installers
