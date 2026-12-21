@@ -1,5 +1,6 @@
 {
   "latestVersion": "v1.3.7",
+  "webBuild": "20261221-2",
   "downloadUrlClass": "https://github.com/Jovad-T/SchoolCall/releases/download/v1.3.7/SchoolCallApp_Class_Setup_v1.3.7.exe",
   "downloadUrlOffice": "https://github.com/Jovad-T/SchoolCall/releases/download/v1.3.7/SchoolCallApp_Office_Setup_v1.3.7.exe",
   "downloadUrl": "https://github.com/Jovad-T/SchoolCall/releases/latest",

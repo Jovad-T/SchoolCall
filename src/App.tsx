@@ -34,6 +34,7 @@ try {
 }
 
 export const APP_VERSION = 'v1.3.7';
+export const WEB_BUILD_ID = '20261221-2';
 
 export const getTodayDateKey = (d: Date = new Date()) => {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -317,6 +318,7 @@ export default function App() {
         const data = await response.json();
 
         const isWebNewer = compareSemver(data.latestVersion, APP_VERSION);
+        const isWebBuildChanged = Boolean(data.webBuild && data.webBuild !== WEB_BUILD_ID);
         let isExeNewer = false;
 
         const ipc = (window as any).electron?.ipcRenderer;
@@ -344,11 +346,11 @@ export default function App() {
             latest: data.latestVersion,
             url: finalUrl
           });
+        }
 
-          // 💡 새 웹 버전 배포 감지 시 교실 알림판 자동 새로고침
-          if (isWebNewer && viewModeRef.current !== 'remote' && viewModeRef.current !== 'admin') {
-            window.location.reload();
-          }
+        // 💡 새 웹 버전/패치 배포 감지 시 팝업이 닫혀 있을 때 교실 알림판 자동 새로고침
+        if ((isWebNewer || isWebBuildChanged) && viewModeRef.current !== 'remote' && viewModeRef.current !== 'admin' && !isPopupOpenRef.current) {
+          window.location.reload();
         }
       } catch (e) {
         console.log('버전 확인 실패:', e);
@@ -643,6 +645,10 @@ export default function App() {
 
   const [announcement, setAnnouncement] = useState('');
   const [isPopupOpen, setIsPopupOpen] = useState(false);
+  const isPopupOpenRef = useRef(isPopupOpen);
+  useEffect(() => {
+    isPopupOpenRef.current = isPopupOpen;
+  }, [isPopupOpen]);
   const [pendingAnnouncements, setPendingAnnouncements] = useState<{id: string, text: string, time: number, duration?: number, color?: string, media?: MediaSharePayload | null}[]>(() => {
     try {
       const saved = localStorage.getItem('pending_announcements_queue');
@@ -1086,8 +1092,11 @@ export default function App() {
       } catch(e) {}
     }
     if (data.dailySchedule) {
-      setDailySchedule(data.dailySchedule);
-      try { localStorage.setItem('daily_schedule', JSON.stringify(data.dailySchedule)); } catch(e) {}
+      setDailySchedule((prev: any) => {
+        if (JSON.stringify(prev) === JSON.stringify(data.dailySchedule)) return prev;
+        try { localStorage.setItem('daily_schedule', JSON.stringify(data.dailySchedule)); } catch(e) {}
+        return data.dailySchedule;
+      });
     }
     if (data.classTimetables) {
       setClassTimetables(prev => ({ ...prev, ...data.classTimetables }));
@@ -1098,11 +1107,12 @@ export default function App() {
       } catch(e) {}
     }
     if (data.classPopupTimeouts) {
-      setClassPopupTimeouts(prev => ({ ...prev, ...data.classPopupTimeouts }));
-      try { 
-        const current = JSON.parse(localStorage.getItem('class_popup_timeouts') || '{}');
-        localStorage.setItem('class_popup_timeouts', JSON.stringify({ ...current, ...data.classPopupTimeouts })); 
-      } catch(e) {}
+      setClassPopupTimeouts(prev => {
+        const merged = { ...prev, ...data.classPopupTimeouts };
+        if (JSON.stringify(prev) === JSON.stringify(merged)) return prev;
+        try { localStorage.setItem('class_popup_timeouts', JSON.stringify(merged)); } catch(e) {}
+        return merged;
+      });
     }
     if (data.timetableDetails) {
       const todayKeyStr = getTodayDateKey();
