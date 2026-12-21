@@ -74,21 +74,37 @@ export function getDisplayDomain(rawUrl?: string): string {
   }
 }
 
-export async function openUrlInSystemBrowser(rawUrl: string): Promise<void> {
+export function handleExternalLinkClick(
+  e: React.MouseEvent<HTMLAnchorElement>,
+  rawUrl: string,
+  onAfterOpen?: () => void
+): void {
   const target = normalizeShareUrl(rawUrl);
-  if (!target) return;
+  if (!target) {
+    e.preventDefault();
+    return;
+  }
 
   const ipc = (window as any).electron?.ipcRenderer;
   if (ipc?.invoke) {
-    try {
-      const res = await ipc.invoke('open-external-url', target);
-      if (res?.success) return;
-    } catch (err) {
-      console.warn('Electron open-external-url fallback:', err);
-    }
+    e.preventDefault();
+    ipc
+      .invoke('open-external-url', target)
+      .then((res: any) => {
+        if (!res?.success) {
+          window.open(target, '_blank', 'noopener,noreferrer');
+        }
+        if (onAfterOpen) onAfterOpen();
+      })
+      .catch(() => {
+        window.open(target, '_blank', 'noopener,noreferrer');
+        if (onAfterOpen) onAfterOpen();
+      });
+    return;
   }
 
-  window.open(target, '_blank', 'noopener,noreferrer');
+  // 웹 브라우저 환경에서는 <a href target="_blank"> 기본 동작을 그대로 사용하여 팝업 차단 없이 바로 실행
+  if (onAfterOpen) onAfterOpen();
 }
 
 export const QrCodeImage: React.FC<{
@@ -222,15 +238,6 @@ export const MediaSharePanel: React.FC<MediaSharePanelProps> = ({
   const trimmedQr = qrValue.trim();
   const isQrUrl = isValidHttpUrl(trimmedQr);
 
-  const handleOpenLinkNow = async () => {
-    if (!isLinkValid) {
-      setStatusMsg('유효한 링크 주소(예: youtube.com/..., https://...)를 입력해 주세요.');
-      return;
-    }
-    setStatusMsg('');
-    await openUrlInSystemBrowser(normalizedLink);
-  };
-
   const handleSubmitLink = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (!isLinkValid) {
@@ -241,9 +248,9 @@ export const MediaSharePanel: React.FC<MediaSharePanelProps> = ({
     const media: MediaSharePayload = {
       type: 'link',
       url: normalizedLink,
-      qrValue: linkIncludeQr ? normalizedLink : undefined,
       title: linkTitle.trim() || (youtubeId ? '유튜브 영상 바로 열기' : `${getDisplayDomain(normalizedLink)} 링크`),
       includeQr: linkIncludeQr,
+      ...(linkIncludeQr ? { qrValue: normalizedLink } : {}),
     };
 
     onSendMedia({
@@ -265,12 +272,12 @@ export const MediaSharePanel: React.FC<MediaSharePanelProps> = ({
       return;
     }
     setStatusMsg('');
-    const qrUrl = isQrUrl ? normalizeShareUrl(trimmedQr) : undefined;
+    const qrUrl = isQrUrl ? normalizeShareUrl(trimmedQr) : '';
     const media: MediaSharePayload = {
       type: 'qr',
       qrValue: qrUrl || trimmedQr,
-      url: qrUrl,
       title: qrTitle.trim() || 'QR 코드를 스캔해 주세요',
+      ...(qrUrl ? { url: qrUrl } : {}),
     };
 
     onSendMedia({
@@ -287,13 +294,13 @@ export const MediaSharePanel: React.FC<MediaSharePanelProps> = ({
 
   const handlePreviewQrHere = () => {
     if (!trimmedQr || !onPreviewLocal) return;
-    const qrUrl = isQrUrl ? normalizeShareUrl(trimmedQr) : undefined;
+    const qrUrl = isQrUrl ? normalizeShareUrl(trimmedQr) : '';
     onPreviewLocal(
       {
         type: 'qr',
         qrValue: qrUrl || trimmedQr,
-        url: qrUrl,
         title: qrTitle.trim() || 'QR 코드를 스캔해 주세요',
+        ...(qrUrl ? { url: qrUrl } : {}),
       },
       duration
     );
@@ -520,15 +527,27 @@ export const MediaSharePanel: React.FC<MediaSharePanelProps> = ({
           )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
-            <button
-              type="button"
-              onClick={handleOpenLinkNow}
-              disabled={!isLinkValid}
-              className="py-3.5 px-4 bg-[#222] hover:bg-[#2d2d2d] disabled:opacity-40 text-white font-bold rounded-xl text-xs sm:text-sm flex items-center justify-center gap-2 border border-white/15 cursor-pointer disabled:cursor-not-allowed transition-colors"
-            >
-              <ExternalLink size={16} className="text-emerald-400 shrink-0" />
-              <span>크롬/엣지에서 바로 열기</span>
-            </button>
+            {isLinkValid ? (
+              <a
+                href={normalizedLink}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={(e) => handleExternalLinkClick(e, normalizedLink)}
+                className="py-3.5 px-4 bg-[#222] hover:bg-[#2d2d2d] text-white font-bold rounded-xl text-xs sm:text-sm flex items-center justify-center gap-2 border border-white/15 cursor-pointer transition-colors no-underline"
+              >
+                <ExternalLink size={16} className="text-emerald-400 shrink-0" />
+                <span>크롬/엣지에서 바로 열기</span>
+              </a>
+            ) : (
+              <button
+                type="button"
+                disabled
+                className="py-3.5 px-4 bg-[#222] opacity-40 text-white font-bold rounded-xl text-xs sm:text-sm flex items-center justify-center gap-2 border border-white/15 cursor-not-allowed"
+              >
+                <ExternalLink size={16} className="text-emerald-400 shrink-0" />
+                <span>크롬/엣지에서 바로 열기</span>
+              </button>
+            )}
 
             <button
               type="submit"
@@ -536,7 +555,7 @@ export const MediaSharePanel: React.FC<MediaSharePanelProps> = ({
               className="py-3.5 px-4 bg-gradient-to-r from-rose-600 to-red-600 hover:from-rose-500 hover:to-red-500 disabled:opacity-40 text-white font-black rounded-xl text-xs sm:text-sm flex items-center justify-center gap-2 shadow-[0_0_18px_rgba(225,29,72,0.35)] active:scale-95 cursor-pointer disabled:cursor-not-allowed transition-all"
             >
               <Send size={16} className="shrink-0" />
-              <span>{mode === 'classroom' && !isGlobal ? '이 전자칠판에 링크 띄우기' : `${targetClassLabel} 링크 전송`}</span>
+              <span>{`${targetClassLabel} 링크 전송`}</span>
             </button>
           </div>
         </form>
@@ -741,12 +760,6 @@ export const MediaSharePopupContent: React.FC<{
   const youtubeId = linkTarget ? extractYouTubeVideoId(linkTarget) : null;
   const qrContent = media.qrValue || linkTarget;
 
-  const handleOpen = async () => {
-    if (!linkTarget) return;
-    await openUrlInSystemBrowser(linkTarget);
-    if (onAfterOpenBrowser) onAfterOpenBrowser();
-  };
-
   const handleCopy = async () => {
     const textToCopy = linkTarget || qrContent;
     if (!textToCopy) return;
@@ -802,14 +815,16 @@ export const MediaSharePopupContent: React.FC<{
 
           <div className="flex items-center justify-center gap-3 flex-wrap">
             {linkTarget && (
-              <button
-                type="button"
-                onClick={handleOpen}
-                className="px-7 py-3.5 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white font-black rounded-2xl text-lg flex items-center gap-2.5 shadow-xl active:scale-95 cursor-pointer transition-all"
+              <a
+                href={linkTarget}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={(e) => handleExternalLinkClick(e, linkTarget, onAfterOpenBrowser)}
+                className="px-7 py-3.5 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white font-black rounded-2xl text-lg flex items-center gap-2.5 shadow-xl active:scale-95 cursor-pointer transition-all no-underline"
               >
                 <ExternalLink size={22} />
                 <span>크롬/엣지에서 바로 열기</span>
-              </button>
+              </a>
             )}
             <button
               type="button"
@@ -852,10 +867,12 @@ export const MediaSharePopupContent: React.FC<{
 
       <div className="w-full max-w-3xl flex flex-col md:flex-row items-center justify-center gap-6">
         {/* 클릭 가능한 링크 카드 */}
-        <button
-          type="button"
-          onClick={handleOpen}
-          className="group flex-1 w-full bg-white rounded-3xl border-[3px] p-4 shadow-xl hover:shadow-2xl hover:scale-[1.01] active:scale-[0.99] transition-all cursor-pointer text-left flex flex-col gap-3"
+        <a
+          href={linkTarget}
+          target="_blank"
+          rel="noopener noreferrer"
+          onClick={(e) => handleExternalLinkClick(e, linkTarget, onAfterOpenBrowser)}
+          className="group flex-1 w-full bg-white rounded-3xl border-[3px] p-4 shadow-xl hover:shadow-2xl hover:scale-[1.01] active:scale-[0.99] transition-all cursor-pointer text-left flex flex-col gap-3 no-underline"
           style={{ borderColor: `${popupStyles.hex}45` }}
           title="클릭하면 전자칠판의 크롬/엣지 브라우저에서 바로 실행됩니다"
         >
@@ -897,7 +914,7 @@ export const MediaSharePopupContent: React.FC<{
               바로 열기 <ExternalLink size={14} />
             </span>
           </div>
-        </button>
+        </a>
 
         {/* 함께 표시하는 QR 코드 */}
         {media.includeQr && qrContent && (
@@ -913,14 +930,16 @@ export const MediaSharePopupContent: React.FC<{
 
       {/* 초대형 브라우저 실행 버튼 */}
       <div className="flex items-center justify-center gap-3 flex-wrap w-full">
-        <button
-          type="button"
-          onClick={handleOpen}
-          className="px-10 py-5 bg-gradient-to-r from-red-600 via-rose-600 to-orange-500 hover:brightness-110 text-white font-black rounded-2xl text-2xl flex items-center gap-3 shadow-2xl active:scale-95 cursor-pointer transition-all"
+        <a
+          href={linkTarget}
+          target="_blank"
+          rel="noopener noreferrer"
+          onClick={(e) => handleExternalLinkClick(e, linkTarget, onAfterOpenBrowser)}
+          className="px-10 py-5 bg-gradient-to-r from-red-600 via-rose-600 to-orange-500 hover:brightness-110 text-white font-black rounded-2xl text-2xl flex items-center gap-3 shadow-2xl active:scale-95 cursor-pointer transition-all no-underline"
         >
           <ExternalLink size={28} strokeWidth={2.75} />
           <span>크롬 / 엣지 브라우저로 바로 실행</span>
-        </button>
+        </a>
         <button
           type="button"
           onClick={handleCopy}

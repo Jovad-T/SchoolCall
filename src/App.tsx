@@ -669,7 +669,6 @@ export default function App() {
   const [currentAnnouncementDuration, setCurrentAnnouncementDuration] = useState<number | null>(null);
   const [currentAnnouncementColor, setCurrentAnnouncementColor] = useState<string>('rose');
   const [currentAnnouncementMedia, setCurrentAnnouncementMedia] = useState<MediaSharePayload | null>(null);
-  const [classroomMediaModal, setClassroomMediaModal] = useState<{ isOpen: boolean; tab: 'link' | 'qr' }>({ isOpen: false, tab: 'link' });
   const [remoteLocalMediaPreview, setRemoteLocalMediaPreview] = useState<MediaSharePayload | null>(null);
   const [popupCountdown, setPopupCountdown] = useState<number | null>(null);
   const [sendSuccessToast, setSendSuccessToast] = useState(false);
@@ -1176,22 +1175,24 @@ export default function App() {
   };
 
   const syncAnnouncement = (targetPath: string, payload: any) => {
+    // Firebase RTDB는 undefined 필드가 포함되면 쓰기 전체를 거부하므로 안전하게 제거
+    const safePayload = JSON.parse(JSON.stringify(payload));
     try {
       const bc = new BroadcastChannel('school_call_sync_channel');
-      bc.postMessage({ type: 'announcement', payload: { target: targetPath, announcement: payload } });
+      bc.postMessage({ type: 'announcement', payload: { target: targetPath, announcement: safePayload } });
       bc.close();
     } catch(e) {}
 
     fetch('/api/sync/announce', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ target: targetPath, announcement: payload })
+      body: JSON.stringify({ target: targetPath, announcement: safePayload })
     }).catch(e => console.warn("Server announcement sync warning:", e));
 
     if (db) {
       import("firebase/database").then(({ ref: dbRef, set: dbSet }) => {
         const cleanPath = targetPath.startsWith('announcements/') ? targetPath : `announcements/${targetPath}`;
-        dbSet(dbRef(db, cleanPath), payload).catch((err) => {
+        dbSet(dbRef(db, cleanPath), safePayload).catch((err) => {
           console.warn("Firebase announcement backup warning:", err?.message);
         });
       }).catch(err => console.warn("Firebase import warning:", err?.message));
@@ -7111,20 +7112,6 @@ ${joinedStrings}
             <div className={`text-xs font-semibold tracking-wide ${th.dateText}`}>{dateString}</div>
           </div>
           <div className="flex items-center gap-2" style={{ WebkitAppRegion: 'no-drag' } as any}>
-            <button
-              onClick={() => setClassroomMediaModal({ isOpen: true, tab: 'link' })}
-              className="px-3 py-2.5 rounded-xl bg-rose-900/80 hover:bg-rose-800 text-rose-100 text-xs font-bold border border-rose-500/50 shadow-inner cursor-pointer flex items-center gap-1.5 transition-colors"
-              title="유튜브 등 링크를 입력하여 크롬/엣지로 바로 열거나 전자칠판에 전송"
-            >
-              <Link2 size={15} /> 링크
-            </button>
-            <button
-              onClick={() => setClassroomMediaModal({ isOpen: true, tab: 'qr' })}
-              className="px-3 py-2.5 rounded-xl bg-purple-900/80 hover:bg-purple-800 text-purple-100 text-xs font-bold border border-purple-500/50 shadow-inner cursor-pointer flex items-center gap-1.5 transition-colors"
-              title="QR 코드를 전자칠판 화면에 크게 띄우거나 다른 교실로 전송"
-            >
-              <QrCode size={15} /> QR
-            </button>
             <button 
               onClick={toggleFullScreen}
               className="px-3 py-2.5 rounded-xl bg-blue-950/80 hover:bg-blue-900 text-blue-200 text-xs font-bold border border-blue-700/60 shadow-inner cursor-pointer flex items-center gap-1 transition-colors"
@@ -7445,56 +7432,6 @@ ${joinedStrings}
         </div>
       )}
 
-      {/* 교실 화면 전용: 유튜브·링크 / QR 코드 입력 및 전송 모달 */}
-      {classroomMediaModal.isOpen && (
-        <div
-          onClick={() => setClassroomMediaModal((prev) => ({ ...prev, isOpen: false }))}
-          className="fixed inset-0 bg-black/80 backdrop-blur-md z-50 flex items-center justify-center p-6 cursor-pointer"
-          style={{ WebkitAppRegion: 'no-drag' } as any}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-2xl bg-[#181818] border-2 border-white/15 rounded-3xl p-6 shadow-2xl text-white cursor-default max-h-[90vh] overflow-y-auto"
-          >
-            <div className="flex items-center justify-between mb-4 pb-3 border-b border-white/10">
-              <div className="flex items-center gap-2.5">
-                {classroomMediaModal.tab === 'qr' ? (
-                  <QrCode size={22} className="text-purple-400" />
-                ) : (
-                  <Youtube size={22} className="text-rose-400" />
-                )}
-                <h2 className="text-lg font-black">
-                  교실 전자칠판 링크 실행 · QR 코드 화면 전송
-                </h2>
-              </div>
-              <button
-                type="button"
-                onClick={() => setClassroomMediaModal((prev) => ({ ...prev, isOpen: false }))}
-                className="p-2 rounded-xl bg-white/10 hover:bg-white/20 text-slate-300 hover:text-white cursor-pointer"
-              >
-                <X size={18} />
-              </button>
-            </div>
-            <MediaSharePanel
-              mode="classroom"
-              initialTab={classroomMediaModal.tab}
-              currentGrade={schoolConfig.currentGrade || 1}
-              currentClass={schoolConfig.currentClass || 1}
-              schoolLevel={schoolConfig.schoolLevel}
-              onSendMedia={handleSendMediaShare}
-              onClose={() => setClassroomMediaModal((prev) => ({ ...prev, isOpen: false }))}
-            />
-          </div>
-        </div>
-      )}
-
-      {sendSuccessToast && (
-        <div className="fixed bottom-8 left-1/2 -translate-x-1/2 p-4 px-6 bg-emerald-600 text-white rounded-2xl text-sm font-bold flex items-center gap-3 animate-fade-in shadow-2xl z-50 max-w-2xl text-center">
-          <CheckCircle2 size={20} className="shrink-0" />
-          <span>{sendSuccessMessage}</span>
-        </div>
-      )}
-
       <AnimatePresence>
         {isPopupOpen && (
           <motion.div 
@@ -7508,8 +7445,6 @@ ${joinedStrings}
             {(() => {
               const pColor = currentAnnouncementColor || 'rose';
               const popupStyles = getPopupTheme(pColor);
-
-              const isClassTimeNow = getScheduleProgress().type === 'class';
               const isMediaPopup = Boolean(currentAnnouncementMedia);
 
               return (
@@ -7518,7 +7453,7 @@ ${joinedStrings}
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.8, y: 60 }}
               transition={{ type: "spring", damping: 15, stiffness: 200 }}
-              className={`relative w-full border-[6px] rounded-[2rem] flex flex-col items-center text-center overflow-hidden ${isClassTimeNow && !isMediaPopup ? 'max-w-sm p-6' : 'max-w-4xl p-8 md:p-10'}`}
+              className="relative w-full max-w-4xl p-8 md:p-12 border-[6px] rounded-[2rem] flex flex-col items-center text-center overflow-hidden"
               style={{ backgroundColor: popupStyles.bgDark, borderColor: popupStyles.hex, boxShadow: `0 20px 80px ${popupStyles.shadow}, inset 0 4px 20px #ffffff, inset 0 -8px 30px ${popupStyles.shadow}` }}
               onClick={(e: any) => e.stopPropagation()}
             >
