@@ -33,8 +33,8 @@ try {
   console.warn("Firebase 연결 실패:", e);
 }
 
-export const APP_VERSION = 'v1.3.7';
-export const WEB_BUILD_ID = '20261221-3';
+export const APP_VERSION = 'v1.3.8';
+export const WEB_BUILD_ID = '20261221-4';
 
 export const getTodayDateKey = (d: Date = new Date()) => {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -1961,7 +1961,7 @@ export default function App() {
         }
         const incomingText = (filteredText || '').trim();
         const incomingMedia: MediaSharePayload | null =
-          data.media && (data.media.type === 'link' || data.media.type === 'qr')
+          data.media && (data.media.type === 'link' || data.media.type === 'qr' || data.media.type === 'file')
             ? data.media
             : null;
         
@@ -2045,7 +2045,9 @@ export default function App() {
           playNeonAlertSound(); 
           if (incomingMedia) {
             speakAnnouncementText(
-              incomingMedia.type === 'qr'
+              incomingMedia.type === 'file'
+                ? '전자칠판에 수업 파일이 도착했습니다.'
+                : incomingMedia.type === 'qr'
                 ? '전자칠판에 QR 코드가 도착했습니다.'
                 : '전자칠판에 링크가 도착했습니다.'
             );
@@ -2259,20 +2261,22 @@ export default function App() {
           firedScheduledIdsRef.current.add(item.id);
           const p = item.payload || {};
           const incomingMedia: MediaSharePayload | null =
-            p.media && (p.media.type === 'link' || p.media.type === 'qr') ? p.media : null;
+            p.media && (p.media.type === 'link' || p.media.type === 'qr' || p.media.type === 'file') ? p.media : null;
           const dur = p.duration !== undefined && p.duration !== null ? Number(p.duration) : 0;
 
           lastSyncTimeRef.current = now;
           setAnnouncement(p.text || '');
           setCurrentAnnouncementMedia(incomingMedia);
-          setCurrentAnnouncementColor(p.color || (incomingMedia?.type === 'qr' ? 'purple' : 'rose'));
+          setCurrentAnnouncementColor(p.color || (incomingMedia?.type === 'qr' ? 'purple' : incomingMedia?.type === 'file' ? 'emerald' : 'rose'));
           setCurrentAnnouncementDuration(dur);
           setIsPopupOpen(true);
           setIsExited(false);
           playNeonAlertSound();
           if (incomingMedia) {
             speakAnnouncementText(
-              incomingMedia.type === 'qr'
+              incomingMedia.type === 'file'
+                ? '예약된 수업 파일이 도착했습니다.'
+                : incomingMedia.type === 'qr'
                 ? '예약된 QR 코드가 화면에 도착했습니다.'
                 : '예약된 유튜브 링크가 도착했습니다.'
             );
@@ -4140,7 +4144,9 @@ ${joinedStrings}
     const targetPath = isGlobal ? 'announcements/global' : `announcements/${classKey}`;
     const nowTime = Date.now();
     const summaryText =
-      media.type === 'qr'
+      media.type === 'file'
+        ? `[파일 공유] ${media.title || media.fileName || ''}`.trim()
+        : media.type === 'qr'
         ? `[QR 코드] ${media.title || media.qrValue || ''}`.trim()
         : `[링크 공유] ${media.title || media.url || ''}`.trim();
 
@@ -4218,7 +4224,11 @@ ${joinedStrings}
     }
 
     const toastLabel =
-      media.type === 'qr'
+      media.type === 'file'
+        ? isGlobal
+          ? `📁 파일(${media.fileName})을 전체 교실 전자칠판으로 전송했습니다!`
+          : `📁 ${grade}학년 ${cls}반 전자칠판으로 파일(${media.fileName})을 전송했습니다!`
+        : media.type === 'qr'
         ? isGlobal
           ? '📱 QR 코드 화면을 전체 교실 전자칠판으로 전송했습니다!'
           : `📱 ${grade}학년 ${cls}반 전자칠판에 QR 코드 화면을 띄웠습니다!`
@@ -5189,21 +5199,22 @@ ${joinedStrings}
                   <div className="flex items-center gap-2 text-rose-400">
                     <Youtube size={20} />
                     <h2 className="font-black text-sm text-white">
-                      유튜브 · 웹 링크 바로 실행 / QR 코드 화면 전송
+                      유튜브 · 링크 / QR / 영상→QR(Queue) / 파일 전송
                     </h2>
                   </div>
                   <span className="text-[11px] font-bold text-purple-300 bg-purple-950/60 border border-purple-500/30 px-2.5 py-1 rounded-lg">
-                    전자칠판 클릭 시 크롬·엣지 바로 실행
+                    PPT · XLS · PDF · HWP 바로 실행 + 예약 송출
                   </span>
                 </div>
                 <p className="text-xs text-slate-400 break-keep">
-                  유튜브 영상·웹 링크를 입력해 전송하면 교실 전자칠판에서 클릭 한 번으로 크롬/엣지 브라우저가 바로 실행됩니다. QR 코드도 전자칠판에 초대형으로 전송할 수 있습니다.
+                  유튜브 영상(10초 뒤 전체화면 재생), PDF·이미지 QR 추출, 영상 종료 후 QR 자동 전환(Queue), 수업 파일(PPT·엑셀·PDF·한글)을 즉시 또는 원하는 시간에 예약 송출할 수 있습니다.
                 </p>
                 <MediaSharePanel
                   mode="remote"
                   currentGrade={schoolConfig.currentGrade || 1}
                   currentClass={schoolConfig.currentClass || 1}
                   schoolLevel={schoolConfig.schoolLevel}
+                  firebaseDb={db}
                   onSendMedia={handleSendMediaShare}
                   scheduledItems={scheduledBroadcasts}
                   onCancelScheduled={handleCancelScheduledBroadcast}
@@ -7375,7 +7386,9 @@ ${joinedStrings}
                   className="px-3 py-2.5 rounded-l-xl bg-amber-950/80 hover:bg-amber-900 text-amber-200 text-xs font-bold border border-amber-700/60 shadow-inner cursor-pointer flex items-center gap-1"
                   title="현재 전달사항 다시 보기"
                 >
-                  {currentAnnouncementMedia?.type === 'qr' ? (
+                  {currentAnnouncementMedia?.type === 'file' ? (
+                    <><FileText size={16} /> 파일 보기</>
+                  ) : currentAnnouncementMedia?.type === 'qr' ? (
                     <><QrCode size={16} /> QR 보기</>
                   ) : currentAnnouncementMedia?.type === 'link' ? (
                     <><ExternalLink size={16} /> 링크 보기</>
@@ -7718,6 +7731,7 @@ ${joinedStrings}
               <MediaSharePopupContent
                 media={currentAnnouncementMedia}
                 popupStyles={popupStyles}
+                firebaseDb={db}
                 autoPlayYouTubeSeconds={10}
                 onVideoPlayStart={() => setCurrentAnnouncementDuration(0)}
                 onClosePopup={() => setIsPopupOpen(false)}

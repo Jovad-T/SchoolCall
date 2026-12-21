@@ -762,6 +762,52 @@ ipcMain.handle('open-external-url', async (event, rawUrl) => {
   }
 });
 
+ipcMain.handle('save-and-open-file', async (event, { fileName, base64Data }) => {
+  try {
+    const rawName = path.basename(String(fileName || '').trim()).replace(/[<>:"/\\|?*\x00-\x1f]/g, '_');
+    if (!rawName || !base64Data) {
+      return { success: false, error: '파일 이름 또는 데이터가 비어 있습니다.' };
+    }
+    const ext = path.extname(rawName).toLowerCase();
+    const allowedExts = new Set([
+      '.pdf', '.ppt', '.pptx', '.xls', '.xlsx', '.hwp', '.hwpx',
+      '.doc', '.docx', '.txt', '.csv', '.png', '.jpg', '.jpeg', '.webp'
+    ]);
+    if (!allowedExts.has(ext)) {
+      return { success: false, error: `허용되지 않는 파일 형식입니다 (${ext || '확장자 없음'}).` };
+    }
+
+    const buf = Buffer.from(String(base64Data), 'base64');
+    if (buf.length === 0 || buf.length > 15 * 1024 * 1024) {
+      return { success: false, error: '파일 크기가 허용 범위(최대 15MB)를 벗어났습니다.' };
+    }
+
+    const saveDir = path.join(app.getPath('downloads'), 'SchoolCall');
+    if (!fs.existsSync(saveDir)) {
+      fs.mkdirSync(saveDir, { recursive: true });
+    }
+
+    let targetPath = path.join(saveDir, rawName);
+    try {
+      fs.writeFileSync(targetPath, buf);
+    } catch (writeErr) {
+      const base = path.basename(rawName, ext);
+      const stamp = new Date().toTimeString().slice(0, 8).replace(/:/g, '');
+      targetPath = path.join(saveDir, `${base}_${stamp}${ext}`);
+      fs.writeFileSync(targetPath, buf);
+    }
+
+    const openErr = await shell.openPath(targetPath);
+    if (openErr) {
+      return { success: false, error: `파일 실행 실패: ${openErr}`, savedPath: targetPath };
+    }
+    return { success: true, savedPath: targetPath };
+  } catch (err) {
+    console.error('save-and-open-file error:', err);
+    return { success: false, error: err.message };
+  }
+});
+
 ipcMain.handle('get-app-version', () => app.getVersion());
 ipcMain.handle('trigger-auto-update', async () => checkAndAutoUpdateExe(true));
 ipcMain.handle('get-app-mode', () => 'office');

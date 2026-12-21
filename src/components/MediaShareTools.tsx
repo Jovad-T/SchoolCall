@@ -21,8 +21,21 @@ import {
   Loader2,
   AlarmClock,
   Trash2,
+  FolderUp,
+  Download,
+  FileSpreadsheet,
 } from 'lucide-react';
 import { extractQrFromFile, ExtractedQrResult } from '../lib/qrExtractor';
+import {
+  uploadSharedFileToFirebase,
+  downloadSharedFileFromFirebase,
+  base64ToBlob,
+  triggerBrowserDownload,
+  formatFileSize,
+  getFileExtension,
+  getFileDisplayMeta,
+  MAX_SHARE_FILE_BYTES,
+} from '../lib/fileTransfer';
 
 export interface ScheduledBroadcastItem {
   id: string;
@@ -44,12 +57,17 @@ export interface QueuedQrPayload {
 }
 
 export interface MediaSharePayload {
-  type: 'link' | 'qr';
+  type: 'link' | 'qr' | 'file';
   url?: string;
   qrValue?: string;
   title?: string;
   includeQr?: boolean;
   followUpQr?: QueuedQrPayload;
+  fileId?: string;
+  fileName?: string;
+  fileExt?: string;
+  fileSize?: number;
+  mimeType?: string;
 }
 
 export function normalizeShareUrl(raw: string): string {
@@ -535,12 +553,99 @@ export const QrCodeImage: React.FC<{
   );
 };
 
+export const FullscreenPdfOverlay: React.FC<{
+  blobUrl: string;
+  fileName: string;
+  onCloseToMain: () => void;
+  onDownload: () => void;
+  onOpenNative?: () => void;
+}> = ({ blobUrl, fileName, onCloseToMain, onDownload, onOpenNative }) => {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const onCloseRef = useRef(onCloseToMain);
+  onCloseRef.current = onCloseToMain;
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (el && !document.fullscreenElement) {
+      el.requestFullscreen?.().catch(() => {});
+    }
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
+        onCloseRef.current();
+      }
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => {
+      window.removeEventListener('keydown', handleKey);
+      if (document.fullscreenElement === el) {
+        document.exitFullscreen?.().catch(() => {});
+      }
+    };
+  }, []);
+
+  const handleClose = () => {
+    if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
+    onCloseRef.current();
+  };
+
+  return createPortal(
+    <div
+      ref={containerRef}
+      className="fixed inset-0 z-[9999] bg-slate-950 flex flex-col select-none"
+      style={{ WebkitAppRegion: 'no-drag' } as any}
+    >
+      <div className="h-12 px-4 bg-[#111] border-b border-white/10 flex items-center justify-between gap-3 shrink-0">
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="text-base">📄</span>
+          <span className="text-sm font-black text-white truncate">{fileName}</span>
+        </div>
+        <div className="flex items-center gap-2 shrink-0">
+          {onOpenNative && (
+            <button
+              type="button"
+              onClick={onOpenNative}
+              className="px-3 py-1.5 rounded-lg bg-blue-600/80 hover:bg-blue-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+            >
+              <ExternalLink size={14} />
+              <span>기본 앱으로 열기</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onDownload}
+            className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+          >
+            <Download size={14} />
+            <span>다운로드</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleClose}
+            className="px-4 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-black flex items-center gap-1.5 cursor-pointer"
+          >
+            <X size={15} strokeWidth={3} />
+            <span>닫기 (메인으로)</span>
+          </button>
+        </div>
+      </div>
+      <iframe
+        src={blobUrl}
+        title={fileName}
+        className="w-full h-full border-0 flex-1 bg-white"
+      />
+    </div>,
+    document.body
+  );
+};
+
 export interface MediaSharePanelProps {
   mode: 'classroom' | 'remote';
-  initialTab?: 'link' | 'qr' | 'queue';
+  initialTab?: 'link' | 'qr' | 'queue' | 'file';
   currentGrade: number;
   currentClass: number;
   schoolLevel: 'elementary' | 'middle' | 'high';
+  firebaseDb?: any;
   onSendMedia: (params: {
     media: MediaSharePayload;
     duration: number;
@@ -584,6 +689,7 @@ export const MediaSharePanel: React.FC<MediaSharePanelProps> = ({
   currentGrade,
   currentClass,
   schoolLevel,
+  firebaseDb,
   onSendMedia,
   scheduledItems = [],
   onCancelScheduled,
@@ -591,7 +697,7 @@ export const MediaSharePanel: React.FC<MediaSharePanelProps> = ({
   onPreviewLocal,
   onClose,
 }) => {
-  const [activeTab, setActiveTab] = useState<'link' | 'qr' | 'queue'>(initialTab);
+  const [activeTab, setActiveTab] = useState<'link' | 'qr' | 'queue' | 'file'>(initialTab);
   const [linkUrl, setLinkUrl] = useState('');
   const [linkTitle, setLinkTitle] = useState('');
   const [linkIncludeQr, setLinkIncludeQr] = useState(true);
@@ -604,6 +710,14 @@ export const MediaSharePanel: React.FC<MediaSharePanelProps> = ({
   const [queueVideoTitle, setQueueVideoTitle] = useState('');
   const [queueQrValue, setQueueQrValue] = useState('');
   const [queueQrTitle, setQueueQrTitle] = useState('');
+
+  // 📁 파일 전송 탭 상태 (PPT, XLS, XLSX, PDF, HWP 등)
+  const [selectedShareFile, setSelectedShareFile] = useState<File | null>(null);
+  const [shareFileTitle, setShareFileTitle] = useState('');
+  const [isUploadingFile, setIsUploadingFile] = useState(false);
+  const [fileUploadProgress, setFileUploadProgress] = useState(0);
+  const [isDragOverFile, setIsDragOverFile] = useState(false);
+  const shareFileInputRef = useRef<HTMLInputElement>(null);
 
   const [duration, setDuration] = useState<number>(0); // 0 = 직접 닫을 때까지 유지
   const [forcePopup, setForcePopup] = useState<boolean>(true);
@@ -851,6 +965,71 @@ export const MediaSharePanel: React.FC<MediaSharePanelProps> = ({
     if (onClose) onClose();
   };
 
+  const handleSubmitFileShare = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (!selectedShareFile) {
+      setStatusMsg('전송할 파일(PPT, XLS/XLSX, PDF, HWP 등)을 선택해 주세요.');
+      return;
+    }
+    if (selectedShareFile.size > MAX_SHARE_FILE_BYTES) {
+      setStatusMsg(
+        `파일 용량이 10MB를 초과합니다 (현재 ${formatFileSize(selectedShareFile.size)}). 10MB 이하 파일만 전송 가능합니다.`
+      );
+      return;
+    }
+    const sch = getValidatedSchedule();
+    if (!sch) return;
+
+    setStatusMsg('');
+    setIsUploadingFile(true);
+    setFileUploadProgress(5);
+    try {
+      const uploaded = await uploadSharedFileToFirebase(firebaseDb, selectedShareFile, (pct) => {
+        setFileUploadProgress(pct);
+      });
+      const ext = uploaded.fileExt;
+      const fileColor: 'rose' | 'blue' | 'emerald' | 'amber' | 'purple' =
+        ext === 'pdf'
+          ? 'rose'
+          : ext === 'xls' || ext === 'xlsx' || ext === 'csv'
+          ? 'emerald'
+          : ext === 'ppt' || ext === 'pptx'
+          ? 'amber'
+          : 'blue';
+
+      const media: MediaSharePayload = {
+        type: 'file',
+        fileId: uploaded.fileId,
+        fileName: uploaded.fileName,
+        fileExt: uploaded.fileExt,
+        fileSize: uploaded.fileSize,
+        mimeType: uploaded.mimeType,
+        title: shareFileTitle.trim() || uploaded.fileName,
+      };
+
+      onSendMedia({
+        media,
+        duration,
+        forcePopup,
+        isGlobal,
+        targetGrades: isGlobal ? targetGrades : [],
+        color: fileColor,
+        scheduledAt: sch.scheduledAt,
+        scheduledTimeLabel: sch.scheduledTimeLabel,
+      });
+
+      setSelectedShareFile(null);
+      setShareFileTitle('');
+      if (sch.scheduledAt) setIsScheduled(false);
+      if (onClose) onClose();
+    } catch (err: any) {
+      setStatusMsg(err?.message || '파일 업로드 중 오류가 발생했습니다.');
+    } finally {
+      setIsUploadingFile(false);
+      setFileUploadProgress(0);
+    }
+  };
+
   const renderScheduleTimerBox = () => (
     <div className={`rounded-2xl border p-3 space-y-2.5 transition-colors ${isScheduled ? 'bg-cyan-950/40 border-cyan-400/50' : 'bg-[#111] border-white/10'}`}>
       <div className="flex items-center justify-between flex-wrap gap-2">
@@ -916,8 +1095,8 @@ export const MediaSharePanel: React.FC<MediaSharePanelProps> = ({
 
   return (
     <div className="space-y-4">
-      {/* 3탭 전환: 링크 / QR / 영상→QR 연속(Queue) */}
-      <div className="grid grid-cols-3 gap-1.5 bg-[#111] p-1.5 rounded-2xl border border-white/10">
+      {/* 4탭 전환: 링크 / QR / 영상→QR 연속(Queue) / 파일 전송 */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 bg-[#111] p-1.5 rounded-2xl border border-white/10">
         <button
           type="button"
           onClick={() => {
@@ -946,7 +1125,7 @@ export const MediaSharePanel: React.FC<MediaSharePanelProps> = ({
           }`}
         >
           <QrCode size={15} className="shrink-0" />
-          <span className="truncate">QR 화면 전송</span>
+          <span className="truncate">QR 화면</span>
         </button>
         <button
           type="button"
@@ -961,11 +1140,280 @@ export const MediaSharePanel: React.FC<MediaSharePanelProps> = ({
           }`}
         >
           <ListVideo size={15} className="shrink-0" />
-          <span className="truncate">영상→QR (Queue)</span>
+          <span className="truncate">영상→QR</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setActiveTab('file');
+            setStatusMsg('');
+          }}
+          className={`py-2.5 px-2 rounded-xl text-[11px] sm:text-xs font-black flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+            activeTab === 'file'
+              ? 'bg-gradient-to-r from-emerald-600 to-teal-600 text-white shadow-lg'
+              : 'text-slate-400 hover:text-white hover:bg-white/5'
+          }`}
+        >
+          <FolderUp size={15} className="shrink-0" />
+          <span className="truncate">파일 전송</span>
         </button>
       </div>
 
-      {activeTab === 'queue' ? (
+      {activeTab === 'file' ? (
+        <form onSubmit={handleSubmitFileShare} className="space-y-4">
+          <div className="bg-emerald-950/30 border border-emerald-500/30 rounded-2xl p-3 text-xs text-emerald-200 font-bold flex items-center gap-2">
+            <FileSpreadsheet size={16} className="text-emerald-400 shrink-0" />
+            <span>
+              PPT · PPTX · XLS · XLSX · PDF · HWP · HWPX 파일(10MB 이하)을 전자칠판으로 전송하고 클릭 한 번으로 바로 실행합니다!
+            </span>
+          </div>
+
+          <input
+            ref={shareFileInputRef}
+            type="file"
+            accept=".ppt,.pptx,.xls,.xlsx,.pdf,.hwp,.hwpx,.doc,.docx,.txt,.csv,.png,.jpg,.jpeg,.webp"
+            className="hidden"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) {
+                setSelectedShareFile(f);
+                setStatusMsg('');
+              }
+              e.target.value = '';
+            }}
+          />
+
+          <div
+            onDragOver={(e) => {
+              e.preventDefault();
+              setIsDragOverFile(true);
+            }}
+            onDragLeave={() => setIsDragOverFile(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setIsDragOverFile(false);
+              const f = e.dataTransfer?.files?.[0];
+              if (f) {
+                setSelectedShareFile(f);
+                setStatusMsg('');
+              }
+            }}
+            onClick={() => !selectedShareFile && shareFileInputRef.current?.click()}
+            className={`rounded-2xl border-2 border-dashed p-5 transition-all ${
+              isDragOverFile
+                ? 'border-emerald-400 bg-emerald-950/40'
+                : selectedShareFile
+                ? 'border-emerald-500/40 bg-[#111]'
+                : 'border-white/20 bg-[#111] hover:border-emerald-400/60 hover:bg-emerald-950/20 cursor-pointer'
+            }`}
+          >
+            {selectedShareFile ? (
+              (() => {
+                const ext = getFileExtension(selectedShareFile.name);
+                const meta = getFileDisplayMeta(ext);
+                const isOverLimit = selectedShareFile.size > MAX_SHARE_FILE_BYTES;
+                return (
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className={`w-12 h-12 rounded-2xl ${meta.badgeColor} text-white flex items-center justify-center text-2xl shadow shrink-0`}>
+                        {meta.emoji}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-sm font-black text-white truncate">{selectedShareFile.name}</div>
+                        <div className="flex items-center gap-2 mt-0.5 flex-wrap">
+                          <span className="text-[11px] font-bold text-emerald-300">{meta.label}</span>
+                          <span className={`text-[11px] font-mono font-bold ${isOverLimit ? 'text-rose-400' : 'text-slate-400'}`}>
+                            {formatFileSize(selectedShareFile.size)} {isOverLimit && '(10MB 초과!)'}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => shareFileInputRef.current?.click()}
+                        className="px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-bold text-slate-200 cursor-pointer"
+                      >
+                        변경
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedShareFile(null)}
+                        className="p-1.5 rounded-lg bg-rose-950/80 hover:bg-rose-800 text-rose-300 cursor-pointer"
+                      >
+                        <X size={15} />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()
+            ) : (
+              <div className="flex flex-col items-center justify-center text-center py-3 gap-2">
+                <FolderUp size={34} className="text-emerald-400" />
+                <div className="text-sm font-black text-white">
+                  여기에 파일을 끌어다 놓거나 클릭해서 선택하세요
+                </div>
+                <div className="text-[11px] text-slate-400 font-bold">
+                  지원 형식: PPT, PPTX, XLS, XLSX, PDF, HWP, HWPX, DOC, DOCX, 이미지 (최대 10MB)
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="space-y-1.5">
+            <label className="text-xs font-bold text-slate-400">
+              전자칠판 안내 제목 <span className="text-slate-500">(선택 · 비워두면 파일명 표시)</span>
+            </label>
+            <input
+              type="text"
+              value={shareFileTitle}
+              onChange={(e) => setShareFileTitle(e.target.value)}
+              placeholder="예: 3교시 수업 자료 PPT (클릭해서 파워포인트 실행)"
+              className="w-full bg-[#111] border border-white/15 rounded-xl px-4 py-2.5 text-sm font-bold text-white outline-none focus:border-emerald-400"
+            />
+          </div>
+
+          {/* 공통 전송 옵션 */}
+          <div className="space-y-2.5 pt-2 border-t border-white/10">
+            <div className="flex items-center justify-between flex-wrap gap-2">
+              <span className="text-xs font-bold text-slate-400 flex items-center gap-1.5">
+                <Clock size={13} className="text-amber-400" /> 화면 유지 시간
+              </span>
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {[
+                  { val: 0, label: '닫을 때까지 유지' },
+                  { val: 60, label: '1분' },
+                  { val: 180, label: '3분' },
+                  { val: 300, label: '5분' },
+                ].map((opt) => (
+                  <button
+                    key={opt.val}
+                    type="button"
+                    onClick={() => setDuration(opt.val)}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
+                      duration === opt.val
+                        ? 'bg-amber-500 text-black font-black shadow'
+                        : 'bg-white/5 hover:bg-white/10 text-slate-300 border border-white/10'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between flex-wrap gap-2">
+              <label className="flex items-center gap-1.5 cursor-pointer text-amber-400 bg-amber-950/40 px-2.5 py-1.5 rounded-xl border border-amber-500/30">
+                <input
+                  type="checkbox"
+                  checked={forcePopup}
+                  onChange={(e) => setForcePopup(e.target.checked)}
+                  className="w-3.5 h-3.5 accent-amber-500 cursor-pointer"
+                />
+                <span className="text-[11px] font-bold">⚡ 수업 중에도 즉시 띄우기</span>
+              </label>
+
+              <label className="flex items-center gap-1.5 cursor-pointer text-emerald-400 bg-emerald-950/40 px-2.5 py-1.5 rounded-xl border border-emerald-500/30">
+                <input
+                  type="checkbox"
+                  checked={isGlobal}
+                  onChange={(e) => setIsGlobal(e.target.checked)}
+                  className="w-3.5 h-3.5 accent-emerald-500 cursor-pointer"
+                />
+                <span className="text-[11px] font-bold">전체 교실로 전송</span>
+              </label>
+            </div>
+
+            {isGlobal && (
+              <div className="flex items-center justify-end gap-1 flex-wrap">
+                <span className="text-[11px] font-bold text-slate-400 mr-1">대상 학년:</span>
+                <button
+                  type="button"
+                  onClick={() => setTargetGrades([])}
+                  className={`px-2.5 py-1 rounded-md border text-[11px] font-bold cursor-pointer ${
+                    targetGrades.length === 0
+                      ? 'bg-indigo-600 text-white border-indigo-400'
+                      : 'bg-[#1a1a1a] text-slate-400 border-white/10'
+                  }`}
+                >
+                  전체
+                </button>
+                {gradeArray.map((grade) => {
+                  const selected = targetGrades.includes(grade);
+                  return (
+                    <button
+                      key={grade}
+                      type="button"
+                      onClick={() => {
+                        if (selected) {
+                          setTargetGrades(targetGrades.filter((g) => g !== grade));
+                        } else {
+                          const next = [...targetGrades, grade].sort();
+                          setTargetGrades(next.length === maxGrade ? [] : next);
+                        }
+                      }}
+                      className={`px-2 py-1 rounded-md border text-[11px] font-bold cursor-pointer ${
+                        selected
+                          ? 'bg-indigo-600 text-white border-indigo-400'
+                          : 'bg-[#1a1a1a] text-slate-400 border-white/10'
+                      }`}
+                    >
+                      {grade}학년
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {renderScheduleTimerBox()}
+
+          {isUploadingFile && (
+            <div className="bg-emerald-950/50 border border-emerald-500/40 rounded-xl p-3 space-y-1.5">
+              <div className="flex items-center justify-between text-xs font-bold text-emerald-300">
+                <span className="flex items-center gap-1.5">
+                  <Loader2 size={14} className="animate-spin" />
+                  파일 업로드 중...
+                </span>
+                <span className="font-mono">{fileUploadProgress}%</span>
+              </div>
+              <div className="w-full h-2 bg-black/50 rounded-full overflow-hidden">
+                <div
+                  className="h-full bg-emerald-400 transition-all duration-200"
+                  style={{ width: `${fileUploadProgress}%` }}
+                />
+              </div>
+            </div>
+          )}
+
+          {statusMsg && (
+            <div className="text-xs font-bold text-rose-300 bg-rose-950/60 border border-rose-500/40 px-3 py-2 rounded-xl">
+              ⚠️ {statusMsg}
+            </div>
+          )}
+
+          <button
+            type="submit"
+            disabled={!selectedShareFile || isUploadingFile || (selectedShareFile?.size || 0) > MAX_SHARE_FILE_BYTES}
+            className="w-full py-4 px-4 bg-gradient-to-r from-emerald-600 to-teal-600 hover:brightness-110 disabled:opacity-40 text-white font-black rounded-xl text-sm flex items-center justify-center gap-2 shadow-[0_0_20px_rgba(16,185,129,0.35)] active:scale-95 cursor-pointer disabled:cursor-not-allowed transition-all"
+          >
+            {isUploadingFile ? (
+              <Loader2 size={18} className="animate-spin" />
+            ) : isScheduled ? (
+              <AlarmClock size={18} />
+            ) : (
+              <FolderUp size={18} />
+            )}
+            <span>
+              {isUploadingFile
+                ? `업로드 중 (${fileUploadProgress}%)...`
+                : isScheduled
+                ? `${scheduledTime}에 ${targetClassLabel} 파일 예약 송출`
+                : `${targetClassLabel} 파일 전송`}
+            </span>
+          </button>
+        </form>
+      ) : activeTab === 'queue' ? (
         <form onSubmit={handleSubmitQueue} className="space-y-4">
           <div className="bg-gradient-to-r from-amber-950/40 via-rose-950/30 to-purple-950/40 border border-amber-500/30 rounded-2xl p-3 text-xs text-amber-200 font-bold flex items-center gap-2">
             <ListVideo size={16} className="text-amber-400 shrink-0" />
@@ -1718,7 +2166,9 @@ export const MediaSharePanel: React.FC<MediaSharePanelProps> = ({
                   ? `${remMin}분 ${remS}초 후`
                   : `${remS}초 후`;
               const m = item.payload?.media as MediaSharePayload | undefined;
-              const badge = m?.followUpQr
+              const badge = m?.type === 'file'
+                ? `📁 ${(m.fileExt || '파일').toUpperCase()}`
+                : m?.followUpQr
                 ? '영상→QR Queue'
                 : m?.type === 'qr'
                 ? 'QR 코드'
@@ -1788,6 +2238,7 @@ export const MediaSharePopupContent: React.FC<{
     shadow: string;
     icon: string;
   };
+  firebaseDb?: any;
   onAfterOpenBrowser?: () => void;
   onVideoPlayStart?: () => void;
   onClosePopup?: () => void;
@@ -1796,6 +2247,7 @@ export const MediaSharePopupContent: React.FC<{
 }> = ({
   media,
   popupStyles,
+  firebaseDb,
   onAfterOpenBrowser,
   onVideoPlayStart,
   onClosePopup,
@@ -1805,12 +2257,24 @@ export const MediaSharePopupContent: React.FC<{
   const [copied, setCopied] = useState(false);
   const [isYouTubePlaying, setIsYouTubePlaying] = useState(false);
   const [autoPlayCancelled, setAutoPlayCancelled] = useState(false);
+  const [isFileLoading, setIsFileLoading] = useState(false);
+  const [fileLoadProgress, setFileLoadProgress] = useState(0);
+  const [fileActionNotice, setFileActionNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [pdfOverlayData, setPdfOverlayData] = useState<{ blobUrl: string; fileName: string; base64Data: string; mimeType: string } | null>(null);
   const onVideoPlayStartRef = useRef(onVideoPlayStart);
   onVideoPlayStartRef.current = onVideoPlayStart;
   const onClosePopupRef = useRef(onClosePopup);
   onClosePopupRef.current = onClosePopup;
   const onSwitchToMediaRef = useRef(onSwitchToMedia);
   onSwitchToMediaRef.current = onSwitchToMedia;
+
+  useEffect(() => {
+    return () => {
+      if (pdfOverlayData?.blobUrl) {
+        URL.revokeObjectURL(pdfOverlayData.blobUrl);
+      }
+    };
+  }, [pdfOverlayData]);
 
   const linkTarget = media.url ? normalizeShareUrl(media.url) : '';
   const youtubeId = linkTarget ? extractYouTubeVideoId(linkTarget) : null;
@@ -1918,6 +2382,250 @@ export const MediaSharePopupContent: React.FC<{
       // ignore clipboard errors on non-https environments
     }
   };
+
+  if (media.type === 'file') {
+    const fileExt = (media.fileExt || getFileExtension(media.fileName || '')).toLowerCase();
+    const fileName = media.fileName || '수업자료';
+    const fileMeta = getFileDisplayMeta(fileExt);
+    const isPdf = fileExt === 'pdf';
+
+    const fetchFilePayload = async () => {
+      if (!media.fileId) {
+        throw new Error('파일 ID가 누락되었습니다.');
+      }
+      setIsFileLoading(true);
+      setFileLoadProgress(10);
+      setFileActionNotice(null);
+      try {
+        const res = await downloadSharedFileFromFirebase(
+          firebaseDb,
+          media.fileId,
+          fileName,
+          media.mimeType || 'application/octet-stream',
+          (pct) => setFileLoadProgress(pct)
+        );
+        return res;
+      } finally {
+        setIsFileLoading(false);
+        setFileLoadProgress(0);
+      }
+    };
+
+    const handleOpenNativeOrDownload = async (forceDownloadOnly = false) => {
+      try {
+        const loaded = await fetchFilePayload();
+        if (!forceDownloadOnly) {
+          const ipc = (window as any).electron?.ipcRenderer;
+          if (ipc?.invoke) {
+            try {
+              const res = await ipc.invoke('save-and-open-file', {
+                fileName: loaded.fileName,
+                base64Data: loaded.base64Data,
+              });
+              if (res?.success) {
+                setFileActionNotice({
+                  type: 'ok',
+                  text: `✅ ${fileMeta.openButtonLabel} 완료! (다운로드\\SchoolCall 폴더에 저장됨)`,
+                });
+                return;
+              }
+            } catch {
+              // 구버전 .exe에는 save-and-open-file 핸들러가 없으므로 브라우저 다운로드로 자동 폴백
+            }
+          }
+        }
+        triggerBrowserDownload(loaded.fileName, loaded.base64Data, loaded.mimeType);
+        setFileActionNotice({
+          type: 'ok',
+          text: forceDownloadOnly
+            ? '📥 다운로드 폴더에 저장했습니다!'
+            : '📥 다운로드 폴더에 저장했습니다! 브라우저 다운로드 목록에서 클릭해 실행하세요.',
+        });
+      } catch (err: any) {
+        setFileActionNotice({ type: 'err', text: err?.message || '파일 열기에 실패했습니다.' });
+      }
+    };
+
+    const handleOpenPdfFullscreen = async () => {
+      try {
+        const loaded = await fetchFilePayload();
+        if (onVideoPlayStartRef.current) onVideoPlayStartRef.current();
+        const blob = base64ToBlob(loaded.base64Data, 'application/pdf');
+        const blobUrl = URL.createObjectURL(blob);
+        if (!document.fullscreenElement) {
+          document.documentElement.requestFullscreen?.().catch(() => {});
+        }
+        setPdfOverlayData({
+          blobUrl,
+          fileName: loaded.fileName,
+          base64Data: loaded.base64Data,
+          mimeType: 'application/pdf',
+        });
+      } catch (err: any) {
+        setFileActionNotice({ type: 'err', text: err?.message || 'PDF 불러오기에 실패했습니다.' });
+      }
+    };
+
+    return (
+      <div className="w-full flex flex-col items-center gap-6 relative z-10 py-2">
+        <div
+          className="inline-flex items-center gap-2 px-6 py-2 rounded-full border-2 text-lg font-black shadow-sm"
+          style={{
+            backgroundColor: popupStyles.bgBadge,
+            borderColor: `${popupStyles.hex}45`,
+            color: popupStyles.textBadge,
+          }}
+        >
+          <span>{fileMeta.emoji}</span>
+          <span>수업 파일이 도착했습니다 ({fileMeta.label})</span>
+        </div>
+
+        {media.title && media.title !== fileName && (
+          <h3
+            className="text-3xl md:text-4xl font-black tracking-tight break-keep text-center max-w-3xl"
+            style={{ color: popupStyles.textMain }}
+          >
+            {media.title}
+          </h3>
+        )}
+
+        <button
+          type="button"
+          disabled={isFileLoading}
+          onClick={() => (isPdf ? handleOpenPdfFullscreen() : handleOpenNativeOrDownload(false))}
+          className="w-full max-w-2xl bg-white rounded-3xl border-[3px] p-7 shadow-xl hover:shadow-2xl hover:scale-[1.01] active:scale-[0.99] transition-all cursor-pointer disabled:opacity-60 flex flex-col sm:flex-row items-center gap-5 text-left"
+          style={{ borderColor: `${popupStyles.hex}45` }}
+        >
+          <div className={`w-20 h-20 rounded-3xl ${fileMeta.badgeColor} text-white flex items-center justify-center text-4xl shadow-lg shrink-0`}>
+            {fileMeta.emoji}
+          </div>
+          <div className="min-w-0 flex-1 text-center sm:text-left">
+            <div className="text-2xl font-black text-slate-900 break-all leading-snug">
+              {fileName}
+            </div>
+            <div className="flex items-center justify-center sm:justify-start gap-2.5 mt-2 flex-wrap">
+              <span className={`px-3 py-1 rounded-full text-xs font-black text-white ${fileMeta.badgeColor}`}>
+                {fileExt.toUpperCase()}
+              </span>
+              <span className="text-sm font-mono font-bold text-slate-500">
+                {formatFileSize(media.fileSize)}
+              </span>
+              <span className="text-xs font-bold text-slate-500">
+                · 클릭하면 {isPdf ? '전체화면 PDF 뷰어로 바로 열립니다' : '해당 프로그램으로 바로 실행됩니다'}
+              </span>
+            </div>
+          </div>
+        </button>
+
+        {isFileLoading && (
+          <div className="w-full max-w-md bg-white/90 rounded-2xl p-3 border border-slate-200 shadow space-y-1.5">
+            <div className="flex items-center justify-between text-xs font-black text-slate-700">
+              <span className="flex items-center gap-1.5">
+                <Loader2 size={15} className="animate-spin text-emerald-600" />
+                파일을 불러오는 중...
+              </span>
+              <span className="font-mono">{fileLoadProgress}%</span>
+            </div>
+            <div className="w-full h-2 bg-slate-200 rounded-full overflow-hidden">
+              <div
+                className="h-full bg-emerald-500 transition-all duration-200"
+                style={{ width: `${fileLoadProgress}%` }}
+              />
+            </div>
+          </div>
+        )}
+
+        {fileActionNotice && (
+          <div
+            className={`px-5 py-2.5 rounded-2xl text-sm font-black border ${
+              fileActionNotice.type === 'ok'
+                ? 'bg-emerald-100 text-emerald-900 border-emerald-400'
+                : 'bg-rose-100 text-rose-900 border-rose-400'
+            }`}
+          >
+            {fileActionNotice.text}
+          </div>
+        )}
+
+        <div className="flex items-center justify-center gap-3 flex-wrap w-full">
+          {isPdf ? (
+            <>
+              <button
+                type="button"
+                disabled={isFileLoading}
+                onClick={handleOpenPdfFullscreen}
+                className="px-10 py-5 bg-gradient-to-r from-rose-600 to-red-600 hover:brightness-110 disabled:opacity-50 text-white font-black rounded-2xl text-2xl flex items-center gap-3 shadow-2xl active:scale-95 cursor-pointer transition-all"
+              >
+                <Maximize2 size={26} />
+                <span>PDF 전체화면 바로 보기</span>
+              </button>
+              <button
+                type="button"
+                disabled={isFileLoading}
+                onClick={() => handleOpenNativeOrDownload(false)}
+                className="px-6 py-5 bg-slate-900/15 hover:bg-slate-900/25 font-bold rounded-2xl text-base flex items-center gap-2 cursor-pointer transition-colors"
+                style={{ color: popupStyles.textMain }}
+              >
+                <ExternalLink size={20} />
+                <span>기본 앱으로 열기</span>
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              disabled={isFileLoading}
+              onClick={() => handleOpenNativeOrDownload(false)}
+              className="px-10 py-5 bg-gradient-to-r from-emerald-600 via-teal-600 to-blue-600 hover:brightness-110 disabled:opacity-50 text-white font-black rounded-2xl text-2xl flex items-center gap-3 shadow-2xl active:scale-95 cursor-pointer transition-all"
+            >
+              <ExternalLink size={26} strokeWidth={2.75} />
+              <span>{fileMeta.openButtonLabel}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            disabled={isFileLoading}
+            onClick={() => handleOpenNativeOrDownload(true)}
+            className="px-6 py-5 bg-slate-900/10 hover:bg-slate-900/20 font-bold rounded-2xl text-base flex items-center gap-2 cursor-pointer transition-colors"
+            style={{ color: popupStyles.textMain }}
+          >
+            <Download size={20} />
+            <span>다운로드 저장</span>
+          </button>
+        </div>
+
+        {pdfOverlayData && (
+          <FullscreenPdfOverlay
+            blobUrl={pdfOverlayData.blobUrl}
+            fileName={pdfOverlayData.fileName}
+            onCloseToMain={() => {
+              URL.revokeObjectURL(pdfOverlayData.blobUrl);
+              setPdfOverlayData(null);
+              if (onClosePopupRef.current) onClosePopupRef.current();
+            }}
+            onDownload={() =>
+              triggerBrowserDownload(
+                pdfOverlayData.fileName,
+                pdfOverlayData.base64Data,
+                pdfOverlayData.mimeType
+              )
+            }
+            onOpenNative={
+              (window as any).electron?.ipcRenderer?.invoke
+                ? async () => {
+                    try {
+                      await (window as any).electron.ipcRenderer.invoke('save-and-open-file', {
+                        fileName: pdfOverlayData.fileName,
+                        base64Data: pdfOverlayData.base64Data,
+                      });
+                    } catch {}
+                  }
+                : undefined
+            }
+          />
+        )}
+      </div>
+    );
+  }
 
   if (media.type === 'qr') {
     return (
