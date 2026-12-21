@@ -10,6 +10,7 @@ let mainWindow;
 let tray = null;
 let hideTimeout = null;
 let scheduledShowTimeout = null;
+let startupHideTimeout = null;
 
 const classSchedule = [
   { start: "08:30", end: "09:20" },
@@ -197,9 +198,9 @@ app.whenReady().then(() => {
     }
   });
 
-  // 1분 후 백그라운드(트레이)로 자동 숨김
-  setTimeout(() => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
+  // 1분 후 백그라운드(트레이)로 자동 숨김 (업데이트 진행 중에는 숨기지 않음)
+  startupHideTimeout = setTimeout(() => {
+    if (!isAutoUpdating && mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.setFullScreen(false);
       mainWindow.hide();
     }
@@ -450,6 +451,11 @@ async function checkAndAutoUpdateExe(forceCheck = false) {
       } catch (e) {}
     }
 
+    if (startupHideTimeout) {
+      clearTimeout(startupHideTimeout);
+      startupHideTimeout = null;
+    }
+
     sendAutoUpdateStatus({ status: 'downloading', version: latestVersion, message: `새 버전(${latestVersion}) 자동 업데이트 다운로드 중...` });
     console.log(`[자동 업데이트] 새 버전 감지: ${currentVersion} -> ${latestVersion}, 다운로드 시작: ${downloadUrl}`);
 
@@ -481,11 +487,26 @@ async function checkAndAutoUpdateExe(forceCheck = false) {
     console.log(`[자동 업데이트] 다운로드 완료 (${buf.length} bytes). 무인 설치 후 자동 재실행합니다.`);
 
     const escapePs = (s) => String(s).replace(/'/g, "''");
+    const exeNameNoExt = path.basename(process.execPath, '.exe');
+    const logPath = path.join(app.getPath('userData'), 'auto_update.log');
+    const psExe = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+
     const psScript = [
+      `$log = '${escapePs(logPath)}'`,
+      `Add-Content -LiteralPath $log -Value ("[" + (Get-Date -Format 's') + "] Start auto-update to ${escapePs(latestVersion)}")`,
       'Start-Sleep -Seconds 2',
-      `Start-Process -FilePath '${escapePs(installerPath)}' -ArgumentList '/S' -Wait`,
+      `for ($i = 0; $i -lt 10; $i++) {`,
+      `  if (-not (Get-Process -Name '${escapePs(exeNameNoExt)}' -ErrorAction SilentlyContinue)) { break }`,
+      `  Stop-Process -Name '${escapePs(exeNameNoExt)}' -Force -ErrorAction SilentlyContinue`,
+      '  Start-Sleep -Milliseconds 500',
+      '}',
       'Start-Sleep -Seconds 1',
+      `Add-Content -LiteralPath $log -Value ("[" + (Get-Date -Format 's') + "] Running silent installer: ${escapePs(installerPath)}")`,
+      `$proc = Start-Process -FilePath '${escapePs(installerPath)}' -ArgumentList '/S' -Wait -PassThru`,
+      `Add-Content -LiteralPath $log -Value ("[" + (Get-Date -Format 's') + "] Installer exited with code: " + $proc.ExitCode)`,
+      'Start-Sleep -Seconds 2',
       `if (Test-Path -LiteralPath '${escapePs(process.execPath)}') {`,
+      `  Add-Content -LiteralPath $log -Value ("[" + (Get-Date -Format 's') + "] Relaunching app")`,
       `  Start-Process -FilePath '${escapePs(process.execPath)}'`,
       '}',
       `Remove-Item -LiteralPath '${escapePs(installerPath)}' -Force -ErrorAction SilentlyContinue`,
@@ -495,8 +516,12 @@ async function checkAndAutoUpdateExe(forceCheck = false) {
     const ps1Path = path.join(app.getPath('temp'), `schoolcall_class_update_${Date.now()}.ps1`);
     fs.writeFileSync(ps1Path, '\uFEFF' + psScript, 'utf8');
 
-    const child = spawn('powershell.exe', [
+    // Windows 11에서 직접 spawn(powershell, detached)가 무음 실패하는 문제를 회피하기 위해 cmd start /min 경유 실행
+    const child = spawn('cmd.exe', [
+      '/c', 'start', '', '/min',
+      psExe,
       '-NoProfile',
+      '-NonInteractive',
       '-WindowStyle', 'Hidden',
       '-ExecutionPolicy', 'Bypass',
       '-File', ps1Path
@@ -508,8 +533,9 @@ async function checkAndAutoUpdateExe(forceCheck = false) {
     child.unref();
 
     setTimeout(() => {
-      app.quit();
-    }, 800);
+      try { if (tray) tray.destroy(); } catch (e) {}
+      app.exit(0);
+    }, 600);
 
     return { updated: true, version: latestVersion };
   } catch (err) {

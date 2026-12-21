@@ -599,10 +599,23 @@ async function checkAndAutoUpdateExe(forceCheck = false) {
     sendAutoUpdateStatus({ status: 'installing', version: latestVersion, message: `새 버전(${latestVersion}) 자동 설치 및 재실행 중...` });
 
     const escapePs = (s) => String(s).replace(/'/g, "''");
+    const exeNameNoExt = path.basename(process.execPath, '.exe');
+    const logPath = path.join(app.getPath('userData'), 'auto_update.log');
+    const psExe = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+
     const psScript = [
+      `$log = '${escapePs(logPath)}'`,
+      `Add-Content -LiteralPath $log -Value ("[" + (Get-Date -Format 's') + "] Start auto-update to ${escapePs(latestVersion)}")`,
       'Start-Sleep -Seconds 2',
-      `Start-Process -FilePath '${escapePs(installerPath)}' -ArgumentList '/S' -Wait`,
+      `for ($i = 0; $i -lt 10; $i++) {`,
+      `  if (-not (Get-Process -Name '${escapePs(exeNameNoExt)}' -ErrorAction SilentlyContinue)) { break }`,
+      `  Stop-Process -Name '${escapePs(exeNameNoExt)}' -Force -ErrorAction SilentlyContinue`,
+      '  Start-Sleep -Milliseconds 500',
+      '}',
       'Start-Sleep -Seconds 1',
+      `$proc = Start-Process -FilePath '${escapePs(installerPath)}' -ArgumentList '/S' -Wait -PassThru`,
+      `Add-Content -LiteralPath $log -Value ("[" + (Get-Date -Format 's') + "] Installer exited with code: " + $proc.ExitCode)`,
+      'Start-Sleep -Seconds 2',
       `if (Test-Path -LiteralPath '${escapePs(process.execPath)}') {`,
       `  Start-Process -FilePath '${escapePs(process.execPath)}'`,
       '}',
@@ -613,8 +626,11 @@ async function checkAndAutoUpdateExe(forceCheck = false) {
     const ps1Path = path.join(app.getPath('temp'), `schoolcall_office_update_${Date.now()}.ps1`);
     fs.writeFileSync(ps1Path, '\uFEFF' + psScript, 'utf8');
 
-    const child = spawn('powershell.exe', [
+    const child = spawn('cmd.exe', [
+      '/c', 'start', '', '/min',
+      psExe,
       '-NoProfile',
+      '-NonInteractive',
       '-WindowStyle', 'Hidden',
       '-ExecutionPolicy', 'Bypass',
       '-File', ps1Path
@@ -626,8 +642,9 @@ async function checkAndAutoUpdateExe(forceCheck = false) {
     child.unref();
 
     setTimeout(() => {
-      app.quit();
-    }, 800);
+      try { if (tray) tray.destroy(); } catch (e) {}
+      app.exit(0);
+    }, 600);
 
     return { updated: true, version: latestVersion };
   } catch (err) {
