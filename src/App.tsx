@@ -4,21 +4,16 @@ import { callUnifiedAi } from './lib/gemini';
 import { motion, AnimatePresence } from 'motion/react';
 import { Bell, Clock, Settings, X, Calendar, Utensils, BookOpen, Volume2, ShieldAlert, LogOut, Send, Monitor, Smartphone, Wrench, ArrowLeft, CheckCircle2, User, MapPin, Layers, Plus, Trash2, Edit3, Upload, FileText, Image as ImageIcon, Database, Key, Lock, Loader2, Maximize, Minimize, Moon, Sun, RefreshCw, Save, ChevronLeft, ChevronRight, Eye, EyeOff, Link2, QrCode, ExternalLink, Youtube } from 'lucide-react';
 import { MediaSharePayload, MediaSharePanel, MediaSharePopupContent, LocalMediaPreviewModal, ScheduledBroadcastItem } from './components/MediaShareTools';
+import { bootstrapSchoolFirebase } from './lib/schoolFirebase';
+import { SchoolFirebaseSetupPanel, SchoolFirebaseSetupModal } from './components/SchoolFirebaseSetup';
 
-// 🔥 Firebase 실시간 통신 모듈 불러오기
+// 🔥 Firebase 실시간 통신 모듈 불러오기 (기본 서버 또는 학교별 커스텀 Firebase 자동 연결)
 import { initializeApp } from 'firebase/app';
 import { getDatabase, ref, set, onValue } from 'firebase/database';
 import { getAuth, signInAnonymously } from 'firebase/auth';
 
-const firebaseConfig = {
-  apiKey: "AIzaSyBDSR5PlGMZv6lUex279A4yWYL_QVmwKUs",
-  authDomain: "schoolcallapp-cdb3d.firebaseapp.com",
-  databaseURL: "https://schoolcallapp-cdb3d-default-rtdb.asia-southeast1.firebasedatabase.app",
-  projectId: "schoolcallapp-cdb3d",
-  storageBucket: "schoolcallapp-cdb3d.firebasestorage.app",
-  messagingSenderId: "18583169071",
-  appId: "1:18583169071:web:bb43ad116d189f1a1bbeda"
-};
+const schoolFirebaseBoot = bootstrapSchoolFirebase();
+const firebaseConfig = schoolFirebaseBoot.activeConfig;
 
 let db: any = null;
 let auth: any = null;
@@ -34,7 +29,7 @@ try {
 }
 
 export const APP_VERSION = 'v1.3.10';
-export const WEB_BUILD_ID = '20261221-13';
+export const WEB_BUILD_ID = '20261221-14';
 
 const AutoFitMealList: React.FC<{
   mealData: any;
@@ -371,6 +366,23 @@ export default function App() {
   }, [viewMode]);
   const mountTimeRef = useRef<number>(Date.now());
   const [reloadSentToast, setReloadSentToast] = useState(false);
+  const [showFirebaseSetupModal, setShowFirebaseSetupModal] = useState(false);
+  const [firebaseNoticeToast, setFirebaseNoticeToast] = useState<string>(() => {
+    if (schoolFirebaseBoot.justAppliedFromUrl && schoolFirebaseBoot.customProfile) {
+      const label = schoolFirebaseBoot.customProfile.schoolLabel || schoolFirebaseBoot.customProfile.config.projectId;
+      return `🏫 [${label}] 전용 Firebase 서버가 이 기기에 자동 연결되었습니다!`;
+    }
+    if (schoolFirebaseBoot.justResetFromUrl) {
+      return '🌐 기본 공용 Firebase 서버로 복원되었습니다.';
+    }
+    return '';
+  });
+
+  useEffect(() => {
+    if (!firebaseNoticeToast) return;
+    const t = setTimeout(() => setFirebaseNoticeToast(''), 6000);
+    return () => clearTimeout(t);
+  }, [firebaseNoticeToast]);
   
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [availableVoices, setAvailableVoices] = useState<SpeechSynthesisVoice[]>([]);
@@ -565,7 +577,7 @@ export default function App() {
     };
 
     return { 
-      schoolName: parsed.schoolName || '사직여자고등학교', 
+      schoolName: parsed.schoolName || (schoolFirebaseBoot.isCustom ? (schoolFirebaseBoot.customProfile?.schoolLabel || '우리 학교') : '사직여자고등학교'), 
       schoolLevel: parsed.schoolLevel || 'high',
       gradeCounts: parsed.gradeCounts || { 1: 8, 2: 8, 3: 8, 4: 8, 5: 8, 6: 8 },
       currentGrade: parsed.currentGrade || Number(urlG) || 0, 
@@ -585,8 +597,8 @@ export default function App() {
       claudeModel: getStoredKey('claudeModel', 'school_ai_claude_model', 'claude-opus-4-6'),
       groqApiKey: getStoredKey('groqApiKey', 'school_ai_groq_api_key'),
       groqModel: getStoredKey('groqModel', 'school_ai_groq_model', 'deepseek-r1-distill-llama-70b'),
-      eduCode: parsed.eduCode || 'C10',
-      schoolCode: parsed.schoolCode || '7150144',
+      eduCode: parsed.eduCode !== undefined ? parsed.eduCode : (schoolFirebaseBoot.isCustom ? '' : 'C10'),
+      schoolCode: parsed.schoolCode !== undefined ? parsed.schoolCode : (schoolFirebaseBoot.isCustom ? '' : '7150144'),
       adminPin: parsed.adminPin || '0000',
       ttsVoiceURI: parsed.ttsVoiceURI || '',
       ttsRate: parsed.ttsRate !== undefined ? parsed.ttsRate : 0.75,
@@ -599,6 +611,7 @@ export default function App() {
   const [classRosters, setClassRosters] = useState<Record<string, string[]>>(() => {
     const saved = localStorage.getItem('class_rosters_map');
     if (saved) return JSON.parse(saved);
+    if (schoolFirebaseBoot.isCustom) return {};
     return {
       "2-8": [
         '1번 금리예', '2번 김아연', '3번 김혜원', '4번 문소정', '5번 박비주안', '6번 박서연', 
@@ -4690,8 +4703,15 @@ ${joinedStrings}
 
         <div className="max-w-4xl w-full text-center space-y-12 my-auto pt-16 relative z-10" style={{ WebkitAppRegion: 'no-drag' } as any}>
           <div className="space-y-4">
-            <div className="inline-block px-5 py-2 rounded-full bg-emerald-900/80 text-emerald-300 text-xs font-bold border border-emerald-600/60 shadow-md">
-              {schoolConfig.schoolName} <span className="text-[11px] font-mono text-emerald-400/90 ml-1.5 font-bold">({APP_VERSION})</span>{renderUpdateBadge()}
+            <div className="inline-flex items-center flex-wrap justify-center gap-1.5 px-5 py-2 rounded-full bg-emerald-900/80 text-emerald-300 text-xs font-bold border border-emerald-600/60 shadow-md">
+              <span>{schoolConfig.schoolName}</span>
+              <span className="text-[11px] font-mono text-emerald-400/90 font-bold">({APP_VERSION})</span>
+              {schoolFirebaseBoot.isCustom && (
+                <span className="px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-400/40 text-[10px] font-black">
+                  전용 DB: {schoolFirebaseBoot.customProfile?.config.projectId}
+                </span>
+              )}
+              {renderUpdateBadge()}
             </div>
             <h1 className="text-4xl md:text-5xl font-black tracking-tight text-white drop-shadow-lg">
               {appEnvMode === 'office' ? '교무실 스마트 제어 시스템' : '학급 알림판 & 스마트 제어 시스템'}
@@ -4769,8 +4789,8 @@ ${joinedStrings}
 
             </div>
 
-            {(appEnvMode === 'all' || appEnvMode === 'office') && (
-            <div className="flex justify-center mt-6">
+            <div className="flex flex-wrap justify-center gap-3 mt-6">
+              {(appEnvMode === 'all' || appEnvMode === 'office') && (
               <button 
                 onClick={() => setPinModal({ isOpen: true, input: '', error: '' })}
                 className="group bg-[#1e382b]/80 hover:bg-[#254636] border border-emerald-700/40 hover:border-emerald-400/80 rounded-2xl px-6 py-4 flex items-center gap-4 transition-all shadow-md cursor-pointer hover:-translate-y-0.5"
@@ -4785,8 +4805,29 @@ ${joinedStrings}
                   <p className="text-[10px] text-indigo-200/60 mt-0.5">명단 업로드, NEIS 연동 및 보안 설정</p>
                 </div>
               </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setShowFirebaseSetupModal(true)}
+                className="group bg-[#1e382b]/80 hover:bg-[#254636] border border-emerald-700/40 hover:border-amber-400/70 rounded-2xl px-6 py-4 flex items-center gap-4 transition-all shadow-md cursor-pointer hover:-translate-y-0.5"
+              >
+                <div className="w-10 h-10 rounded-xl bg-emerald-900/70 flex items-center justify-center text-emerald-300 group-hover:scale-110 transition-transform shadow-inner">
+                  <Database size={20} />
+                </div>
+                <div className="text-left">
+                  <h2 className="text-sm font-bold text-white flex items-center gap-2">
+                    <span>학교 전용 서버 연결</span>
+                    <span className={`w-2 h-2 rounded-full ${schoolFirebaseBoot.isCustom ? 'bg-amber-400' : 'bg-emerald-400'}`} />
+                  </h2>
+                  <p className="text-[10px] text-emerald-200/70 mt-0.5">
+                    {schoolFirebaseBoot.isCustom
+                      ? `전용 DB 연결됨 (${schoolFirebaseBoot.customProfile?.config.projectId})`
+                      : '다른 학교용 Firebase 연결 · 배포 설정'}
+                  </p>
+                </div>
+              </button>
             </div>
-            )}
           </div>
           <div className="flex items-center justify-center gap-3 pt-6 border-t border-emerald-900/40">
             <input 
@@ -4831,6 +4872,19 @@ ${joinedStrings}
                 </div>
               </form>
             </div>
+          </div>
+        )}
+        <SchoolFirebaseSetupModal
+          isOpen={showFirebaseSetupModal}
+          onClose={() => setShowFirebaseSetupModal(false)}
+          currentProfile={schoolFirebaseBoot.customProfile}
+          currentSchoolName={schoolConfig.schoolName}
+        />
+
+        {firebaseNoticeToast && (
+          <div className="fixed bottom-8 left-1/2 -translate-x-1/2 px-6 py-3.5 rounded-2xl bg-emerald-600 text-white text-sm font-black shadow-2xl border border-emerald-300/50 z-50 flex items-center gap-2.5">
+            <CheckCircle2 size={18} className="shrink-0" />
+            <span>{firebaseNoticeToast}</span>
           </div>
         )}
       </div>
@@ -5569,6 +5623,13 @@ ${joinedStrings}
           </div>
         )}
 
+        {firebaseNoticeToast && (
+          <div className="fixed bottom-10 left-1/2 -translate-x-1/2 p-4 px-6 bg-emerald-600 text-white rounded-2xl text-sm font-black flex items-center gap-2.5 animate-fade-in shadow-2xl z-50 border border-emerald-300/50">
+            <CheckCircle2 size={18} className="shrink-0" />
+            <span>{firebaseNoticeToast}</span>
+          </div>
+        )}
+
         <LocalMediaPreviewModal
           media={remoteLocalMediaPreview}
           onClose={() => setRemoteLocalMediaPreview(null)}
@@ -6072,6 +6133,26 @@ ${joinedStrings}
                     );
                   })()}
                 </div>
+              </section>
+
+              {/* 1-2. 타 학교 배포용: 학교 전용 Firebase 서버 연결 및 배포 도구 */}
+              <section className="bg-[#1c2e25] border border-emerald-500/40 rounded-3xl p-6 shadow-xl space-y-4">
+                <div className="flex items-center justify-between flex-wrap gap-2">
+                  <h2 className="text-base font-bold text-emerald-300 flex items-center gap-2">
+                    <Database size={18} />
+                    🏫 학교 전용 Firebase 서버 연결 · 타 학교 배포 설정
+                  </h2>
+                  <span className="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-emerald-950/70 text-emerald-200 border border-emerald-600/40">
+                    설치파일 공용 · DB 완전 독립
+                  </span>
+                </div>
+                <p className="text-xs text-slate-300 leading-relaxed break-keep">
+                  다른 학교에서 이 프로그램을 도입할 때 각 학교 담당자의 무료 Firebase를 연결하면 <strong className="text-white">학생 명렬·알림·파일이 학교별로 100% 독립 저장</strong>됩니다.
+                </p>
+                <SchoolFirebaseSetupPanel
+                  currentProfile={schoolFirebaseBoot.customProfile}
+                  currentSchoolName={adminSchoolName || schoolConfig.schoolName}
+                />
               </section>
 
               {/* 2. 접근성(TTS) · 알림 팝업 시간 · 수업시간 보호 설정 */}
