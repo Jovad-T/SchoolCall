@@ -96,8 +96,13 @@ export function buildYouTubeEmbedUrl(rawUrl: string): string | null {
     fs: '1',
     modestbranding: '1',
     iv_load_policy: '3',
+    cc_load_policy: '0',
+    enablejsapi: '1',
     playsinline: '1',
   });
+  if (typeof window !== 'undefined' && window.location?.origin && window.location.origin.startsWith('http')) {
+    params.set('origin', window.location.origin);
+  }
   const startSec = extractYouTubeStartSeconds(rawUrl);
   if (startSec > 0) params.set('start', String(startSec));
   try {
@@ -115,6 +120,24 @@ export const FullscreenYouTubeOverlay: React.FC<{
   onClose: () => void;
 }> = ({ embedUrl, originalUrl, title, onClose }) => {
   const containerRef = useRef<HTMLDivElement>(null);
+  const iframeRef = useRef<HTMLIFrameElement>(null);
+
+  const sendDisableCaptions = () => {
+    const win = iframeRef.current?.contentWindow;
+    if (!win) return;
+    const cmds = [
+      { event: 'listening', id: 1, channel: 'widget' },
+      { event: 'command', func: 'unloadModule', args: ['captions'] },
+      { event: 'command', func: 'unloadModule', args: ['cc'] },
+      { event: 'command', func: 'setOption', args: ['captions', 'track', {}] },
+      { event: 'command', func: 'setOption', args: ['cc', 'track', {}] },
+    ];
+    cmds.forEach((cmd) => {
+      try {
+        win.postMessage(JSON.stringify(cmd), 'https://www.youtube.com');
+      } catch {}
+    });
+  };
 
   useEffect(() => {
     const el = containerRef.current;
@@ -129,7 +152,15 @@ export const FullscreenYouTubeOverlay: React.FC<{
     };
     window.addEventListener('keydown', handleKeyDown);
 
+    // 플레이어 초기화 타이밍에 맞춰 자막(CC) 모듈을 자동 해제
+    const t1 = setTimeout(sendDisableCaptions, 500);
+    const t2 = setTimeout(sendDisableCaptions, 1300);
+    const t3 = setTimeout(sendDisableCaptions, 2600);
+
     return () => {
+      clearTimeout(t1);
+      clearTimeout(t2);
+      clearTimeout(t3);
       window.removeEventListener('keydown', handleKeyDown);
       if (document.fullscreenElement === el) {
         document.exitFullscreen?.().catch(() => {});
@@ -177,7 +208,9 @@ export const FullscreenYouTubeOverlay: React.FC<{
       </div>
 
       <iframe
+        ref={iframeRef}
         src={embedUrl}
+        onLoad={sendDisableCaptions}
         title={title || 'YouTube Fullscreen Player'}
         className="w-full h-full border-0 flex-1"
         allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
@@ -878,17 +911,62 @@ export const MediaSharePopupContent: React.FC<{
   };
   onAfterOpenBrowser?: () => void;
   onVideoPlayStart?: () => void;
-}> = ({ media, popupStyles, onAfterOpenBrowser, onVideoPlayStart }) => {
+  autoPlayYouTubeSeconds?: number;
+}> = ({ media, popupStyles, onAfterOpenBrowser, onVideoPlayStart, autoPlayYouTubeSeconds }) => {
   const [copied, setCopied] = useState(false);
   const [isYouTubePlaying, setIsYouTubePlaying] = useState(false);
+  const [autoPlayCancelled, setAutoPlayCancelled] = useState(false);
 
   const linkTarget = media.url ? normalizeShareUrl(media.url) : '';
   const youtubeId = linkTarget ? extractYouTubeVideoId(linkTarget) : null;
   const youtubeEmbedUrl = linkTarget ? buildYouTubeEmbedUrl(linkTarget) : null;
   const qrContent = media.qrValue || linkTarget;
 
+  const shouldAutoPlay =
+    media.type === 'link' &&
+    Boolean(youtubeEmbedUrl) &&
+    Boolean(autoPlayYouTubeSeconds && autoPlayYouTubeSeconds > 0);
+
+  const [autoPlayCountdown, setAutoPlayCountdown] = useState<number | null>(
+    shouldAutoPlay ? (autoPlayYouTubeSeconds || 10) : null
+  );
+
+  // 새 유튜브 링크가 도착할 때마다 10초 자동 재생 카운트다운 초기화
+  useEffect(() => {
+    setIsYouTubePlaying(false);
+    setAutoPlayCancelled(false);
+    if (shouldAutoPlay) {
+      setAutoPlayCountdown(autoPlayYouTubeSeconds || 10);
+    } else {
+      setAutoPlayCountdown(null);
+    }
+  }, [linkTarget, media.type, shouldAutoPlay, autoPlayYouTubeSeconds]);
+
+  // 10초 카운트다운 후 자동으로 전체화면 유튜브 재생 시작
+  useEffect(() => {
+    if (!shouldAutoPlay || autoPlayCancelled || isYouTubePlaying || autoPlayCountdown === null) {
+      return;
+    }
+    if (autoPlayCountdown <= 0) {
+      setAutoPlayCancelled(true);
+      setAutoPlayCountdown(null);
+      if (onVideoPlayStart) onVideoPlayStart();
+      if (!document.fullscreenElement) {
+        document.documentElement.requestFullscreen?.().catch(() => {});
+      }
+      setIsYouTubePlaying(true);
+      return;
+    }
+    const timer = setTimeout(() => {
+      setAutoPlayCountdown((prev) => (prev !== null ? prev - 1 : null));
+    }, 1000);
+    return () => clearTimeout(timer);
+  }, [shouldAutoPlay, autoPlayCancelled, isYouTubePlaying, autoPlayCountdown, onVideoPlayStart]);
+
   const handleStartFullscreenYouTube = () => {
     if (!youtubeEmbedUrl) return;
+    setAutoPlayCancelled(true);
+    setAutoPlayCountdown(null);
     if (onVideoPlayStart) onVideoPlayStart();
     if (!document.fullscreenElement) {
       document.documentElement.requestFullscreen?.().catch(() => {});
@@ -1017,6 +1095,26 @@ export const MediaSharePopupContent: React.FC<{
         >
           {media.title}
         </h3>
+      )}
+
+      {/* 유튜브 도착 시 10초 자동 전체화면 재생 안내 배너 */}
+      {youtubeEmbedUrl && autoPlayCountdown !== null && !autoPlayCancelled && !isYouTubePlaying && (
+        <div className="flex items-center justify-center gap-3 flex-wrap px-6 py-3 rounded-2xl bg-red-600 text-white shadow-xl animate-pulse">
+          <Clock size={20} />
+          <span className="text-lg font-black">
+            {autoPlayCountdown}초 후 전체화면으로 자동 재생됩니다!
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              setAutoPlayCancelled(true);
+              setAutoPlayCountdown(null);
+            }}
+            className="ml-1 px-3 py-1 rounded-xl bg-black/30 hover:bg-black/50 text-white text-xs font-bold border border-white/30 cursor-pointer transition-colors"
+          >
+            자동 재생 취소
+          </button>
+        </div>
       )}
 
       <div className="w-full max-w-3xl flex flex-col md:flex-row items-center justify-center gap-6">

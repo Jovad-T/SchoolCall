@@ -7470,6 +7470,7 @@ ${joinedStrings}
               <MediaSharePopupContent
                 media={currentAnnouncementMedia}
                 popupStyles={popupStyles}
+                autoPlayYouTubeSeconds={10}
                 onVideoPlayStart={() => setCurrentAnnouncementDuration(0)}
               />
             ) : parsedCall ? (
