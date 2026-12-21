@@ -1161,10 +1161,11 @@ export const MediaSharePanel: React.FC<MediaSharePanelProps> = ({
 
       {activeTab === 'file' ? (
         <form onSubmit={handleSubmitFileShare} className="space-y-4">
-          <div className="bg-emerald-950/30 border border-emerald-500/30 rounded-2xl p-3 text-xs text-emerald-200 font-bold flex items-center gap-2">
-            <FileSpreadsheet size={16} className="text-emerald-400 shrink-0" />
+          <div className="bg-emerald-950/30 border border-emerald-500/30 rounded-2xl p-3.5 text-xs text-emerald-200 font-bold flex items-start gap-2.5 leading-relaxed break-keep">
+            <FileSpreadsheet size={16} className="text-emerald-400 shrink-0 mt-0.5" />
             <span>
-              PPT · PPTX · XLS · XLSX · PDF · HWP · HWPX 파일(10MB 이하)을 전자칠판으로 전송하고 클릭 한 번으로 바로 실행합니다!
+              PPT · PPTX · XLS · XLSX · PDF · HWP · HWPX 파일(최대 10MB)을 전자칠판으로 전송하고,
+              <br className="hidden sm:inline" /> 클릭 한 번으로 파워포인트·엑셀·PDF·한글을 바로 실행합니다!
             </span>
           </div>
 
@@ -1415,10 +1416,10 @@ export const MediaSharePanel: React.FC<MediaSharePanelProps> = ({
         </form>
       ) : activeTab === 'queue' ? (
         <form onSubmit={handleSubmitQueue} className="space-y-4">
-          <div className="bg-gradient-to-r from-amber-950/40 via-rose-950/30 to-purple-950/40 border border-amber-500/30 rounded-2xl p-3 text-xs text-amber-200 font-bold flex items-center gap-2">
-            <ListVideo size={16} className="text-amber-400 shrink-0" />
+          <div className="bg-gradient-to-r from-amber-950/40 via-rose-950/30 to-purple-950/40 border border-amber-500/30 rounded-2xl p-3.5 text-xs text-amber-200 font-bold flex items-start gap-2.5 leading-relaxed break-keep">
+            <ListVideo size={16} className="text-amber-400 shrink-0 mt-0.5" />
             <span>
-              유튜브 영상 10초 뒤 전체화면 재생 <ArrowRight size={12} className="inline mx-0.5" /> 영상 종료 즉시 예약된 QR 코드 자동 전환!
+              유튜브 영상 10초 뒤 전체화면 재생 <ArrowRight size={12} className="inline mx-0.5" /> 영상 종료 즉시 예약된 QR 코드로 자동 전환됩니다!
             </span>
           </div>
 

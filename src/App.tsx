@@ -34,7 +34,7 @@ try {
 }
 
 export const APP_VERSION = 'v1.3.10';
-export const WEB_BUILD_ID = '20261221-8';
+export const WEB_BUILD_ID = '20261221-9';
 
 const AutoFitMealList: React.FC<{
   mealData: any;
@@ -5321,8 +5321,9 @@ ${joinedStrings}
                     PPT · XLS · PDF · HWP 바로 실행 + 예약 송출
                   </span>
                 </div>
-                <p className="text-xs text-slate-400 break-keep">
-                  유튜브 영상(10초 뒤 전체화면 재생), PDF·이미지 QR 추출, 영상 종료 후 QR 자동 전환(Queue), 수업 파일(PPT·엑셀·PDF·한글)을 즉시 또는 원하는 시간에 예약 송출할 수 있습니다.
+                <p className="text-xs text-slate-400 leading-relaxed break-keep">
+                  유튜브(10초 뒤 전체화면 재생) · PDF/이미지 QR 추출 · 영상→QR 연속(Queue) · 수업 파일(PPT·엑셀·PDF·한글)을
+                  <br className="hidden sm:inline" /> 즉시 또는 원하는 시간에 예약 송출할 수 있습니다.
                 </p>
                 <MediaSharePanel
                   mode="remote"
