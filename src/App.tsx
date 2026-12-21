@@ -34,7 +34,7 @@ try {
 }
 
 export const APP_VERSION = 'v1.3.10';
-export const WEB_BUILD_ID = '20261221-9';
+export const WEB_BUILD_ID = '20261221-10';
 
 const AutoFitMealList: React.FC<{
   mealData: any;
@@ -4401,7 +4401,8 @@ ${joinedStrings}
 
   const handleSendSmartCall = (e: React.FormEvent) => {
     e.preventDefault();
-    const actualMessage = selectedCallMessage === '직접 입력' ? customAnnouncement.trim() : selectedCallMessage;
+    const trimmedCustom = customAnnouncement.trim();
+    const actualMessage = trimmedCustom || (selectedCallMessage !== '직접 입력' ? selectedCallMessage.trim() : '');
     if (!actualMessage) return;
 
     if (isForcePopupSend) {
@@ -4411,6 +4412,7 @@ ${joinedStrings}
       if (!isConfirmed) return;
     }
 
+    const cleanLocation = locationName.trim();
     const teacherStr = teacherName.trim() ? `\n(${teacherName.trim()} 선생님 호출)` : '';
 
     // 🎯 다중 학급(또는 특정 학급) 학생 선택 여부 확인
@@ -4433,7 +4435,7 @@ ${joinedStrings}
 
       activeClassEntries.forEach(([targetClassKey, stuList]) => {
         const classSpecificTargetStr = stuList.join(', ');
-        const classSpecificMsg = `[대상: ${classSpecificTargetStr}]\n호출 내용: ${actualMessage}\n장소: ${locationName}${teacherStr}`;
+        const classSpecificMsg = `[대상: ${classSpecificTargetStr}]\n호출 내용: ${actualMessage}\n장소: ${cleanLocation || '교무실'}${teacherStr}`;
         sendFirebaseMessage(
           classSpecificMsg,
           false, // 학생 지정 호출 시 전체 교실에 다른 반 학생 이름이 뜨지 않도록 반드시 해당 반으로만 개별 전송
@@ -4448,9 +4450,14 @@ ${joinedStrings}
       return;
     }
 
-    // 선택된 학생이 없는 경우: 학급 전체(또는 전체 교실) 호출
-    const finalMsg = `[대상: 학급 전체]\n호출 내용: ${actualMessage}\n장소: ${locationName}${teacherStr}`;
-    sendFirebaseMessage(finalMsg, isGlobalSend);
+    // 선택된 학생이 없는 경우: 장소가 있으면 학급 전체 호출 형식, 장소가 비어 있으면 자유 공지 형식으로 전송
+    if (cleanLocation) {
+      const finalMsg = `[대상: 학급 전체]\n호출 내용: ${actualMessage}\n장소: ${cleanLocation}${teacherStr}`;
+      sendFirebaseMessage(finalMsg, isGlobalSend);
+    } else {
+      const freeNotice = teacherName.trim() ? `${actualMessage}\n(${teacherName.trim()} 선생님)` : actualMessage;
+      sendFirebaseMessage(freeNotice, isGlobalSend);
+    }
   };
 
   const handleSendClassAnnouncement = () => {
@@ -4638,9 +4645,15 @@ ${joinedStrings}
               대상: {curClassSelected.length > 0 ? curClassSelected.join(', ') : (activeEntries.length === 1 ? activeEntries[0][1].join(', ') : '학급 전체')}
             </div>
           )}
-          <div className="text-sm font-black break-keep w-full line-clamp-2" style={{ color: popupStyles.textMain, textShadow: `0 2px 10px ${popupStyles.shadow}` }}>
-            {selectedCallMessage === '직접 입력' ? (customAnnouncement || '전자칠판 화면 중앙에 이렇게 팝업됩니다.') : (selectedCallMessage || customAnnouncement || '전자칠판 화면 중앙에 이렇게 팝업됩니다.')}
+          <div className="text-sm font-black break-keep whitespace-pre-wrap w-full line-clamp-3" style={{ color: popupStyles.textMain, textShadow: `0 2px 10px ${popupStyles.shadow}` }}>
+            {customAnnouncement.trim() || (selectedCallMessage !== '직접 입력' ? selectedCallMessage : '') || '전자칠판 화면 중앙에 이렇게 팝업됩니다.'}
           </div>
+          {(locationName.trim() || teacherName.trim()) && (
+            <div className="flex items-center justify-center gap-3 mt-3 pt-2.5 border-t border-dashed w-full text-[11px] font-bold" style={{ borderColor: `${popupStyles.hex}35`, color: popupStyles.textBadge }}>
+              {locationName.trim() && <span>📍 장소: {locationName.trim()}</span>}
+              {teacherName.trim() && <span>👤 {teacherName.trim()} 선생님</span>}
+            </div>
+          )}
         </div>
       </div>
     );
@@ -5161,15 +5174,18 @@ ${joinedStrings}
               </section>
 
               <section className="bg-[#1a1a1a] border border-white/10 rounded-3xl p-6 space-y-5">
-                <div className="space-y-2.5">
-                  <label className="text-xs font-bold text-slate-300 tracking-wider block">📢 호출 메시지 선택</label>
+                <div className="space-y-3">
+                  <label className="text-xs font-bold text-slate-300 tracking-wider block">📢 호출 · 공지 메시지 선택 또는 직접 입력</label>
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-                    {[...customCallPresets, '직접 입력'].map((msg) => {
-                      const isSelected = selectedCallMessage === msg;
+                    {customCallPresets.map((msg) => {
+                      const isSelected = !customAnnouncement.trim() && selectedCallMessage === msg;
                       return (
                         <div
                           key={msg}
-                          onClick={() => setSelectedCallMessage(msg)}
+                          onClick={() => {
+                            setSelectedCallMessage(msg);
+                            setCustomAnnouncement('');
+                          }}
                           className={`w-full p-3.5 rounded-2xl text-xs sm:text-sm font-bold border transition-all cursor-pointer flex items-center justify-between gap-2 ${isSelected ? 'bg-[#251515] border-rose-500 text-rose-400 shadow-md' : 'bg-[#161616] border-white/10 text-slate-300 hover:bg-[#222]'}`}
                         >
                           <span className="truncate">{msg}</span>
@@ -5178,19 +5194,34 @@ ${joinedStrings}
                       );
                     })}
                   </div>
-                  {selectedCallMessage === '직접 입력' && (
+                  <div className="space-y-1.5 pt-1">
+                    <div className="flex items-center justify-between">
+                      <label className="text-xs font-bold text-slate-400 tracking-wider flex items-center gap-1.5">
+                        <Edit3 size={13} className="text-amber-400" />
+                        직접 입력 메시지 <span className="text-[11px] font-normal text-slate-500">(입력 시 아래 칠판 미리보기에 즉시 반영)</span>
+                      </label>
+                      {customAnnouncement.trim() && (
+                        <button
+                          type="button"
+                          onClick={() => setCustomAnnouncement('')}
+                          className="text-[11px] text-slate-400 hover:text-white cursor-pointer"
+                        >
+                          입력 지우기
+                        </button>
+                      )}
+                    </div>
                     <textarea
                       value={customAnnouncement}
                       onChange={e => setCustomAnnouncement(e.target.value)}
-                      placeholder="직접 전달할 메시지를 자유롭게 입력하세요... (줄바꿈 지원)"
-                      className="w-full h-28 bg-[#111] border border-rose-900/50 rounded-xl p-3.5 text-sm font-bold text-white outline-none focus:border-rose-500 resize-none mt-2 leading-relaxed"
+                      placeholder="직접 전달할 공지·호출 메시지를 자유롭게 입력하세요... (줄바꿈 지원)"
+                      className="w-full h-24 bg-[#111] border border-white/20 rounded-xl p-3.5 text-sm font-bold text-white outline-none focus:border-amber-400 resize-none leading-relaxed"
                     />
-                  )}
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-white/10">
                   <div className="space-y-1.5">
-                    <label className="text-xs font-bold text-slate-400 tracking-wider">호출 장소</label>
+                    <label className="text-xs font-bold text-slate-400 tracking-wider">호출 장소 <span className="text-slate-500 font-normal">(선택 · 비우면 자유 공지)</span></label>
                     <input 
                       type="text" 
                       value={locationName}
@@ -5201,7 +5232,7 @@ ${joinedStrings}
                   </div>
                   
                   <div className="space-y-1.5">
-                    <label className="text-xs font-bold text-slate-400 tracking-wider">호출 교사</label>
+                    <label className="text-xs font-bold text-slate-400 tracking-wider">호출 교사 <span className="text-slate-500 font-normal">(선택)</span></label>
                     <input 
                       type="text" 
                       value={teacherName}
@@ -5228,81 +5259,41 @@ ${joinedStrings}
 
                   {renderColorPickerWithPreview()}
 
-                  <button 
-                    type="submit"
-                    disabled={!selectedCallMessage || !locationName}
-                    className={`w-full py-4 text-white font-black rounded-2xl transition-all text-base flex items-center justify-center gap-2.5 active:scale-95 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
-                      {
-                        rose: 'bg-rose-600 hover:bg-rose-500 shadow-[0_0_20px_rgba(225,29,72,0.4)]',
-                        blue: 'bg-blue-600 hover:bg-blue-500 shadow-[0_0_20px_rgba(37,99,235,0.4)]',
-                        emerald: 'bg-emerald-600 hover:bg-emerald-500 shadow-[0_0_20px_rgba(5,150,105,0.4)]',
-                        amber: 'bg-amber-600 hover:bg-amber-500 shadow-[0_0_20px_rgba(217,119,6,0.4)]',
-                        purple: 'bg-purple-600 hover:bg-purple-500 shadow-[0_0_20px_rgba(147,51,234,0.4)]'
-                      }[selectedPopupColor]
-                    }`}
-                  >
-                    <Send size={20} />
-                    {(() => {
-                      const activeEntries = (Object.entries(selectedStudentsByClass) as [string, string[]][])
-                        .filter(([_, list]) => Array.isArray(list) && list.length > 0);
-                      if (activeEntries.length > 1) {
-                        const totalCnt = activeEntries.reduce((acc, [_, list]) => acc + list.length, 0);
-                        return `스마트 리모컨 동시 호출 전송 (${activeEntries.length}개 반 · 총 ${totalCnt}명 반별 개별 알림)`;
-                      }
-                      return '스마트 리모컨 호출 전송';
-                    })()}
-                  </button>
-                </form>
-              </section>
-
-              <section className="bg-[#1a1a1a] border border-white/10 rounded-3xl p-6 space-y-4">
-                <div className="flex items-center justify-between flex-wrap gap-2">
-                  <label className="text-xs font-bold text-slate-300 tracking-wider flex items-center gap-2"><Edit3 size={14}/> 직접 입력 공지/호출 메시지 전송</label>
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <label className="flex items-center gap-1.5 cursor-pointer text-amber-400 bg-amber-950/40 px-2.5 py-1 rounded-xl border border-amber-500/30 hover:bg-amber-900/40 transition-colors">
-                      <input type="checkbox" checked={isForcePopupSend} onChange={e => setIsForcePopupSend(e.target.checked)} className="w-3.5 h-3.5 accent-amber-500 cursor-pointer" />
-                      <span className="text-[11px] font-bold">⚡ 수업 중 강제 팝업</span>
-                    </label>
-                    <label className="flex items-center gap-1.5 cursor-pointer text-emerald-400 bg-emerald-950/40 px-2.5 py-1 rounded-xl border border-emerald-500/30 hover:bg-emerald-900/40 transition-colors">
-                      <input type="checkbox" checked={isGlobalSend} onChange={e => setIsGlobalSend(e.target.checked)} className="w-3.5 h-3.5 accent-emerald-500 cursor-pointer" />
-                      <span className="text-[11px] font-bold">전체 교실 전송</span>
-                    </label>
+                  <div className="flex gap-2.5">
+                    <button
+                      type="button"
+                      onClick={handleResetClassAnnouncement}
+                      className="px-5 py-4 bg-[#222] hover:bg-[#333] text-slate-300 font-bold rounded-2xl transition-colors text-xs sm:text-sm cursor-pointer shrink-0 border border-white/10"
+                      title="입력 초기화 및 전자칠판 현재 알림 지우기"
+                    >
+                      초기화
+                    </button>
+                    <button 
+                      type="submit"
+                      disabled={!customAnnouncement.trim() && (!selectedCallMessage || selectedCallMessage === '직접 입력')}
+                      className={`flex-1 py-4 text-white font-black rounded-2xl transition-all text-base flex items-center justify-center gap-2.5 active:scale-95 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+                        {
+                          rose: 'bg-rose-600 hover:bg-rose-500 shadow-[0_0_20px_rgba(225,29,72,0.4)]',
+                          blue: 'bg-blue-600 hover:bg-blue-500 shadow-[0_0_20px_rgba(37,99,235,0.4)]',
+                          emerald: 'bg-emerald-600 hover:bg-emerald-500 shadow-[0_0_20px_rgba(5,150,105,0.4)]',
+                          amber: 'bg-amber-600 hover:bg-amber-500 shadow-[0_0_20px_rgba(217,119,6,0.4)]',
+                          purple: 'bg-purple-600 hover:bg-purple-500 shadow-[0_0_20px_rgba(147,51,234,0.4)]'
+                        }[selectedPopupColor]
+                      }`}
+                    >
+                      <Send size={20} />
+                      {(() => {
+                        const activeEntries = (Object.entries(selectedStudentsByClass) as [string, string[]][])
+                          .filter(([_, list]) => Array.isArray(list) && list.length > 0);
+                        if (activeEntries.length > 1) {
+                          const totalCnt = activeEntries.reduce((acc, [_, list]) => acc + list.length, 0);
+                          return `스마트 리모컨 동시 호출 전송 (${activeEntries.length}개 반 · 총 ${totalCnt}명)`;
+                        }
+                        return '스마트 리모컨 메시지 전송';
+                      })()}
+                    </button>
                   </div>
-                </div>
-
-                {renderGlobalGradeSelector()}
-
-                <textarea 
-                  value={customAnnouncement}
-                  onChange={e => setCustomAnnouncement(e.target.value)}
-                  placeholder="교실 전자칠판에 바로 띄울 자유 공지사항을 입력하세요..."
-                  className="w-full h-28 bg-[#111] border border-white/20 rounded-xl p-3.5 text-sm font-bold text-white outline-none focus:border-emerald-400 resize-none leading-relaxed"
-                />
-
-                <div className="flex gap-3">
-                  <button 
-                    type="button"
-                    onClick={handleResetClassAnnouncement}
-                    className="px-5 py-3.5 bg-[#222] hover:bg-[#333] text-slate-300 font-bold rounded-xl transition-colors text-xs cursor-pointer"
-                  >
-                    초기화
-                  </button>
-                  <button 
-                    type="button"
-                    onClick={handleSendClassAnnouncement}
-                    className={`flex-1 py-3.5 text-white font-black rounded-xl transition-all text-sm flex items-center justify-center gap-2 active:scale-95 cursor-pointer ${
-                      {
-                        rose: 'bg-rose-600 hover:bg-rose-500 shadow-[0_0_15px_rgba(225,29,72,0.4)]',
-                        blue: 'bg-blue-600 hover:bg-blue-500 shadow-[0_0_15px_rgba(37,99,235,0.4)]',
-                        emerald: 'bg-emerald-600 hover:bg-emerald-500 shadow-[0_0_15px_rgba(5,150,105,0.4)]',
-                        amber: 'bg-amber-600 hover:bg-amber-500 shadow-[0_0_15px_rgba(217,119,6,0.4)]',
-                        purple: 'bg-purple-600 hover:bg-purple-500 shadow-[0_0_15px_rgba(147,51,234,0.4)]'
-                      }[selectedPopupColor]
-                    }`}
-                  >
-                    <Send size={16} /> 메시지 직접 전송
-                  </button>
-                </div>
+                </form>
               </section>
             </div>
 
