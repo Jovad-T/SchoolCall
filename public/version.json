@@ -1,8 +1,8 @@
 {
-  "latestVersion": "v1.3.8",
-  "webBuild": "20261221-4",
-  "downloadUrlClass": "https://github.com/Jovad-T/SchoolCall/releases/download/v1.3.8/SchoolCallApp_Class_Setup_v1.3.8.exe",
-  "downloadUrlOffice": "https://github.com/Jovad-T/SchoolCall/releases/download/v1.3.8/SchoolCallApp_Office_Setup_v1.3.8.exe",
+  "latestVersion": "v1.3.9",
+  "webBuild": "20261221-5",
+  "downloadUrlClass": "https://github.com/Jovad-T/SchoolCall/releases/download/v1.3.9/SchoolCallApp_Class_Setup_v1.3.9.exe",
+  "downloadUrlOffice": "https://github.com/Jovad-T/SchoolCall/releases/download/v1.3.9/SchoolCallApp_Office_Setup_v1.3.9.exe",
   "downloadUrl": "https://github.com/Jovad-T/SchoolCall/releases/latest",
-  "releaseNotes": "PPT·XLS·XLSX·PDF·HWP 파일 전송 및 전자칠판 클릭 시 바로 실행(PDF 전체화면 뷰어 포함), 유튜브 10초 자동 전체화면 재생·영상 종료 후 QR 자동 전환(Queue), PDF/이미지 QR 추출, 예약 송출 타이머 추가"
+  "releaseNotes": "세련된 신규 앱 아이콘(스마트 칠판 + 골드 알림벨) 디자인 적용, 파일 전송 및 유튜브/QR/예약 송출 통합 업데이트"
 }
