@@ -34,7 +34,7 @@ try {
 }
 
 export const APP_VERSION = 'v1.3.10';
-export const WEB_BUILD_ID = '20261221-10';
+export const WEB_BUILD_ID = '20261221-11';
 
 const AutoFitMealList: React.FC<{
   mealData: any;
@@ -5446,87 +5446,88 @@ ${joinedStrings}
                 </div>
               </section>
 
-              <section className="bg-[#1a1a1a] border border-blue-900/40 rounded-3xl p-6 space-y-4">
-                <div className="flex items-center justify-between flex-wrap gap-2">
-                  <div className="flex items-center gap-2 text-blue-400">
-                    <Clock size={18} />
-                    <h2 className="font-bold text-sm">교시별 일과시간 설정 (전체 공통 적용)</h2>
-                  </div>
-                  <button 
-                    onClick={() => {
-                      try { localStorage.setItem('daily_schedule', JSON.stringify(dailySchedule)); } catch(e) {}
-                      syncGlobalData({ dailySchedule });
-                      setMemoSuccessToast(true);
-                      setTimeout(() => setMemoSuccessToast(false), 3000);
-                    }}
-                    className="bg-blue-600 hover:bg-blue-500 text-white px-4 py-2 rounded-xl text-xs font-bold shadow-[0_0_15px_rgba(37,99,235,0.4)] flex items-center gap-1.5 transition-all active:scale-95 cursor-pointer"
-                  >
-                    <Send size={14} />
-                    일과시간 전체 반영 (저장)
-                  </button>
-                </div>
-                <p className="text-xs text-slate-400 break-keep">
-                  단축수업 등 오늘 하루 특별한 일과가 있다면 여기서 시간을 변경할 수 있습니다. 변경 시 즉시 모든 전자칠판에 반영됩니다.
-                </p>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                  {[1, 2, 3, 4, 5, 6, 7].map((p) => {
-                    const sch = dailySchedule?.[p] || { startH: '09', startM: '00', endH: '10', endM: '00' };
-                    return (
-                      <div key={p} className="bg-[#111] px-4 py-3 rounded-xl border border-white/10 flex items-center justify-between gap-2 overflow-hidden">
-                        <span className="text-xs font-bold text-blue-400 shrink-0 w-12">{p}교시</span>
-                        <div className="flex items-center gap-1.5 text-xs">
-                          <select 
-                            value={sch.startH}
-                            onChange={(e) => {
-                              const newSchedule = {...dailySchedule, [p]: {...sch, startH: e.target.value}};
-                              setDailySchedule(newSchedule);
-                            }}
-                            className="bg-[#1a1a1a] text-white border border-blue-900/50 rounded-lg px-1.5 py-1 outline-none cursor-pointer"
-                          >
-                            {hoursList.map(h => <option key={h} value={h} className="bg-[#111]">{h}</option>)}
-                          </select>
-                          <span className="text-slate-400 font-bold">:</span>
-                          <select 
-                            value={sch.startM}
-                            onChange={(e) => {
-                              const newSchedule = {...dailySchedule, [p]: {...sch, startM: e.target.value}};
-                              setDailySchedule(newSchedule);
-                            }}
-                            className="bg-[#1a1a1a] text-white border border-blue-900/50 rounded-lg px-1.5 py-1 outline-none cursor-pointer"
-                          >
-                            {minutesList.map(m => <option key={m} value={m} className="bg-[#111]">{m}</option>)}
-                          </select>
-                          <span className="text-blue-500 font-bold mx-1">~</span>
-                          <select 
-                            value={sch.endH}
-                            onChange={(e) => {
-                              const newSchedule = {...dailySchedule, [p]: {...sch, endH: e.target.value}};
-                              setDailySchedule(newSchedule);
-                            }}
-                            className="bg-[#1a1a1a] text-white border border-blue-900/50 rounded-lg px-1.5 py-1 outline-none cursor-pointer"
-                          >
-                            {hoursList.map(h => <option key={h} value={h} className="bg-[#111]">{h}</option>)}
-                          </select>
-                          <span className="text-slate-400 font-bold">:</span>
-                          <select 
-                            value={sch.endM}
-                            onChange={(e) => {
-                              const newSchedule = {...dailySchedule, [p]: {...sch, endM: e.target.value}};
-                              setDailySchedule(newSchedule);
-                            }}
-                            className="bg-[#1a1a1a] text-white border border-blue-900/50 rounded-lg px-1.5 py-1 outline-none cursor-pointer"
-                          >
-                            {minutesList.map(m => <option key={m} value={m} className="bg-[#111]">{m}</option>)}
-                          </select>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </section>
-
             </div>
           </div>
+
+          {/* 하단 전체 폭: 교시별 일과시간 설정 (좌우 균형 배치) */}
+          <section className="bg-[#1a1a1a] border border-blue-900/40 rounded-3xl p-6 space-y-4">
+            <div className="flex items-center justify-between flex-wrap gap-2">
+              <div className="flex items-center gap-2 text-blue-400">
+                <Clock size={18} />
+                <h2 className="font-bold text-sm">교시별 일과시간 설정 (전체 공통 적용)</h2>
+              </div>
+              <button 
+                onClick={() => {
+                  try { localStorage.setItem('daily_schedule', JSON.stringify(dailySchedule)); } catch(e) {}
+                  syncGlobalData({ dailySchedule });
+                  setMemoSuccessToast(true);
+                  setTimeout(() => setMemoSuccessToast(false), 3000);
+                }}
+                className="bg-blue-600 hover:bg-blue-500 text-white px-4 py-2 rounded-xl text-xs font-bold shadow-[0_0_15px_rgba(37,99,235,0.4)] flex items-center gap-1.5 transition-all active:scale-95 cursor-pointer"
+              >
+                <Send size={14} />
+                일과시간 전체 반영 (저장)
+              </button>
+            </div>
+            <p className="text-xs text-slate-400 break-keep">
+              단축수업 등 오늘 하루 특별한 일과가 있다면 여기서 시간을 변경할 수 있습니다. 변경 시 즉시 모든 전자칠판에 반영됩니다.
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
+              {[1, 2, 3, 4, 5, 6, 7].map((p) => {
+                const sch = dailySchedule?.[p] || { startH: '09', startM: '00', endH: '10', endM: '00' };
+                return (
+                  <div key={p} className="bg-[#111] px-4 py-3 rounded-xl border border-white/10 flex items-center justify-between gap-2 overflow-hidden">
+                    <span className="text-xs font-bold text-blue-400 shrink-0 w-12">{p}교시</span>
+                    <div className="flex items-center gap-1.5 text-xs">
+                      <select 
+                        value={sch.startH}
+                        onChange={(e) => {
+                          const newSchedule = {...dailySchedule, [p]: {...sch, startH: e.target.value}};
+                          setDailySchedule(newSchedule);
+                        }}
+                        className="bg-[#1a1a1a] text-white border border-blue-900/50 rounded-lg px-1.5 py-1 outline-none cursor-pointer"
+                      >
+                        {hoursList.map(h => <option key={h} value={h} className="bg-[#111]">{h}</option>)}
+                      </select>
+                      <span className="text-slate-400 font-bold">:</span>
+                      <select 
+                        value={sch.startM}
+                        onChange={(e) => {
+                          const newSchedule = {...dailySchedule, [p]: {...sch, startM: e.target.value}};
+                          setDailySchedule(newSchedule);
+                        }}
+                        className="bg-[#1a1a1a] text-white border border-blue-900/50 rounded-lg px-1.5 py-1 outline-none cursor-pointer"
+                      >
+                        {minutesList.map(m => <option key={m} value={m} className="bg-[#111]">{m}</option>)}
+                      </select>
+                      <span className="text-blue-500 font-bold mx-1">~</span>
+                      <select 
+                        value={sch.endH}
+                        onChange={(e) => {
+                          const newSchedule = {...dailySchedule, [p]: {...sch, endH: e.target.value}};
+                          setDailySchedule(newSchedule);
+                        }}
+                        className="bg-[#1a1a1a] text-white border border-blue-900/50 rounded-lg px-1.5 py-1 outline-none cursor-pointer"
+                      >
+                        {hoursList.map(h => <option key={h} value={h} className="bg-[#111]">{h}</option>)}
+                      </select>
+                      <span className="text-slate-400 font-bold">:</span>
+                      <select 
+                        value={sch.endM}
+                        onChange={(e) => {
+                          const newSchedule = {...dailySchedule, [p]: {...sch, endM: e.target.value}};
+                          setDailySchedule(newSchedule);
+                        }}
+                        className="bg-[#1a1a1a] text-white border border-blue-900/50 rounded-lg px-1.5 py-1 outline-none cursor-pointer"
+                      >
+                        {minutesList.map(m => <option key={m} value={m} className="bg-[#111]">{m}</option>)}
+                      </select>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
 
         </main>
 
