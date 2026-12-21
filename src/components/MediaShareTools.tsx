@@ -121,6 +121,8 @@ export const FullscreenYouTubeOverlay: React.FC<{
 }> = ({ embedUrl, originalUrl, title, onClose }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const iframeRef = useRef<HTMLIFrameElement>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   const sendDisableCaptions = () => {
     const win = iframeRef.current?.contentWindow;
@@ -147,7 +149,7 @@ export const FullscreenYouTubeOverlay: React.FC<{
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        onClose();
+        onCloseRef.current();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
@@ -166,7 +168,7 @@ export const FullscreenYouTubeOverlay: React.FC<{
         document.exitFullscreen?.().catch(() => {});
       }
     };
-  }, [onClose]);
+  }, []);
 
   const handleCloseClick = () => {
     if (document.fullscreenElement) {
@@ -916,6 +918,8 @@ export const MediaSharePopupContent: React.FC<{
   const [copied, setCopied] = useState(false);
   const [isYouTubePlaying, setIsYouTubePlaying] = useState(false);
   const [autoPlayCancelled, setAutoPlayCancelled] = useState(false);
+  const onVideoPlayStartRef = useRef(onVideoPlayStart);
+  onVideoPlayStartRef.current = onVideoPlayStart;
 
   const linkTarget = media.url ? normalizeShareUrl(media.url) : '';
   const youtubeId = linkTarget ? extractYouTubeVideoId(linkTarget) : null;
@@ -931,7 +935,7 @@ export const MediaSharePopupContent: React.FC<{
     shouldAutoPlay ? (autoPlayYouTubeSeconds || 10) : null
   );
 
-  // 새 유튜브 링크가 도착할 때마다 10초 자동 재생 카운트다운 초기화
+  // 새 유튜브 링크가 도착할 때만 상태 초기화
   useEffect(() => {
     setIsYouTubePlaying(false);
     setAutoPlayCancelled(false);
@@ -942,32 +946,40 @@ export const MediaSharePopupContent: React.FC<{
     }
   }, [linkTarget, media.type, shouldAutoPlay, autoPlayYouTubeSeconds]);
 
-  // 10초 카운트다운 후 자동으로 전체화면 유튜브 재생 시작
+  // 실제 시각(Date.now) 기반 정밀 카운트다운 (부모 리렌더링 영향 없이 정확히 10초)
   useEffect(() => {
-    if (!shouldAutoPlay || autoPlayCancelled || isYouTubePlaying || autoPlayCountdown === null) {
+    if (!shouldAutoPlay || autoPlayCancelled || isYouTubePlaying) {
       return;
     }
-    if (autoPlayCountdown <= 0) {
-      setAutoPlayCancelled(true);
-      setAutoPlayCountdown(null);
-      if (onVideoPlayStart) onVideoPlayStart();
-      if (!document.fullscreenElement) {
-        document.documentElement.requestFullscreen?.().catch(() => {});
+    const totalSec = autoPlayYouTubeSeconds || 10;
+    const deadline = Date.now() + totalSec * 1000;
+    setAutoPlayCountdown(totalSec);
+
+    const interval = setInterval(() => {
+      const remainingMs = deadline - Date.now();
+      if (remainingMs <= 0) {
+        clearInterval(interval);
+        setAutoPlayCancelled(true);
+        setAutoPlayCountdown(null);
+        if (onVideoPlayStartRef.current) onVideoPlayStartRef.current();
+        if (!document.fullscreenElement) {
+          document.documentElement.requestFullscreen?.().catch(() => {});
+        }
+        setIsYouTubePlaying(true);
+      } else {
+        const nextSec = Math.ceil(remainingMs / 1000);
+        setAutoPlayCountdown((prev) => (prev !== nextSec ? nextSec : prev));
       }
-      setIsYouTubePlaying(true);
-      return;
-    }
-    const timer = setTimeout(() => {
-      setAutoPlayCountdown((prev) => (prev !== null ? prev - 1 : null));
-    }, 1000);
-    return () => clearTimeout(timer);
-  }, [shouldAutoPlay, autoPlayCancelled, isYouTubePlaying, autoPlayCountdown, onVideoPlayStart]);
+    }, 200);
+
+    return () => clearInterval(interval);
+  }, [linkTarget, shouldAutoPlay, autoPlayCancelled, isYouTubePlaying, autoPlayYouTubeSeconds]);
 
   const handleStartFullscreenYouTube = () => {
     if (!youtubeEmbedUrl) return;
     setAutoPlayCancelled(true);
     setAutoPlayCountdown(null);
-    if (onVideoPlayStart) onVideoPlayStart();
+    if (onVideoPlayStartRef.current) onVideoPlayStartRef.current();
     if (!document.fullscreenElement) {
       document.documentElement.requestFullscreen?.().catch(() => {});
     }
