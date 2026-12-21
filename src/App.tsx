@@ -3,7 +3,7 @@ import * as XLSX from 'xlsx';
 import { callUnifiedAi } from './lib/gemini';
 import { motion, AnimatePresence } from 'motion/react';
 import { Bell, Clock, Settings, X, Calendar, Utensils, BookOpen, Volume2, ShieldAlert, LogOut, Send, Monitor, Smartphone, Wrench, ArrowLeft, CheckCircle2, User, MapPin, Layers, Plus, Trash2, Edit3, Upload, FileText, Image as ImageIcon, Database, Key, Lock, Loader2, Maximize, Minimize, Moon, RefreshCw, Save, ChevronLeft, ChevronRight, Eye, EyeOff, Link2, QrCode, ExternalLink, Youtube } from 'lucide-react';
-import { MediaSharePayload, MediaSharePanel, MediaSharePopupContent, LocalMediaPreviewModal } from './components/MediaShareTools';
+import { MediaSharePayload, MediaSharePanel, MediaSharePopupContent, LocalMediaPreviewModal, ScheduledBroadcastItem } from './components/MediaShareTools';
 
 // 🔥 Firebase 실시간 통신 모듈 불러오기
 import { initializeApp } from 'firebase/app';
@@ -34,7 +34,7 @@ try {
 }
 
 export const APP_VERSION = 'v1.3.7';
-export const WEB_BUILD_ID = '20261221-2';
+export const WEB_BUILD_ID = '20261221-3';
 
 export const getTodayDateKey = (d: Date = new Date()) => {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -676,6 +676,8 @@ export default function App() {
   const [currentAnnouncementColor, setCurrentAnnouncementColor] = useState<string>('rose');
   const [currentAnnouncementMedia, setCurrentAnnouncementMedia] = useState<MediaSharePayload | null>(null);
   const [remoteLocalMediaPreview, setRemoteLocalMediaPreview] = useState<MediaSharePayload | null>(null);
+  const [scheduledBroadcasts, setScheduledBroadcasts] = useState<ScheduledBroadcastItem[]>([]);
+  const firedScheduledIdsRef = useRef<Set<string>>(new Set());
   const [popupCountdown, setPopupCountdown] = useState<number | null>(null);
   const [sendSuccessToast, setSendSuccessToast] = useState(false);
   const [sendSuccessMessage, setSendSuccessMessage] = useState<string>('전송 완료! 교실 알림판에 팝업이 표시됩니다.');
@@ -2157,6 +2159,161 @@ export default function App() {
       if (unsubscribeGlobal) { try { unsubscribeGlobal(); } catch(e) {} }
     };
   }, [viewMode, schoolConfig.currentGrade, schoolConfig.currentClass, dailySchedule, classPopupTimeouts, schoolConfig.popupTimeout, schoolConfig.forcePopupDuringClass]);
+
+  // ⏰ 예약 송출(scheduledBroadcasts) 실시간 동기화 (교실 전자칠판 + 교사용 리모컨 공통)
+  useEffect(() => {
+    if (viewMode !== 'classroom' && viewMode !== 'remote') return;
+
+    const applyScheduledMap = (rawObj: Record<string, any> | null | undefined) => {
+      const now = Date.now();
+      const todayKey = getTodayDateKey();
+      const activeList: ScheduledBroadcastItem[] = [];
+      const expiredIds: string[] = [];
+
+      Object.entries(rawObj || {}).forEach(([id, item]: [string, any]) => {
+        if (!item || !item.scheduledAt) {
+          expiredIds.push(id);
+          return;
+        }
+        const schTime = Number(item.scheduledAt);
+        const schDate = getTodayDateKey(new Date(schTime));
+        // 예약 시각이 2분 이상 지났거나 어제 날짜면 만료 처리
+        if (schDate !== todayKey || now - schTime > 2 * 60 * 1000) {
+          expiredIds.push(id);
+          return;
+        }
+        activeList.push({ ...item, id });
+      });
+
+      activeList.sort((a, b) => a.scheduledAt - b.scheduledAt);
+      setScheduledBroadcasts(activeList);
+
+      if (expiredIds.length > 0 && db) {
+        import('firebase/database')
+          .then(({ ref: dbRef, remove: dbRemove }) => {
+            expiredIds.forEach((eid) => {
+              dbRemove(dbRef(db, `scheduledBroadcasts/${eid}`)).catch(() => {});
+            });
+          })
+          .catch(() => {});
+      }
+    };
+
+    let unsubScheduled: (() => void) | null = null;
+    if (db) {
+      try {
+        const schRef = ref(db, 'scheduledBroadcasts');
+        unsubScheduled = onValue(
+          schRef,
+          (snapshot) => {
+            applyScheduledMap(snapshot.val());
+          },
+          (err) => {
+            console.warn('Firebase scheduledBroadcasts listener warning:', err?.message);
+          }
+        );
+      } catch (e) {}
+    }
+
+    let bcSch: BroadcastChannel | null = null;
+    try {
+      bcSch = new BroadcastChannel('school_call_scheduled_channel');
+      bcSch.onmessage = (e) => {
+        if (e.data?.type === 'add' && e.data.item) {
+          setScheduledBroadcasts((prev) => {
+            const filtered = prev.filter((x) => x.id !== e.data.item.id);
+            return [...filtered, e.data.item].sort((a, b) => a.scheduledAt - b.scheduledAt);
+          });
+        } else if (e.data?.type === 'remove' && e.data.id) {
+          setScheduledBroadcasts((prev) => prev.filter((x) => x.id !== e.data.id));
+        }
+      };
+    } catch (e) {}
+
+    return () => {
+      if (unsubScheduled) {
+        try { unsubScheduled(); } catch (e) {}
+      }
+      if (bcSch) bcSch.close();
+    };
+  }, [viewMode]);
+
+  // ⏰ 예약 시각 도달 시 전자칠판에서 자동 송출 실행 (리모컨이 꺼져 있어도 전자칠판이 직접 실행)
+  useEffect(() => {
+    if (scheduledBroadcasts.length === 0) return;
+    const now = Date.now();
+    const myGrade = Number(schoolConfig.currentGrade || 0);
+    const myClass = Number(schoolConfig.currentClass || 0);
+    const myClassKey = `${myGrade}-${myClass}`;
+
+    scheduledBroadcasts.forEach((item) => {
+      if (now < item.scheduledAt) return;
+      if (firedScheduledIdsRef.current.has(item.id)) return;
+
+      if (viewMode === 'classroom') {
+        const matchesMe = item.isGlobal
+          ? !item.targetGrades || item.targetGrades.length === 0 || item.targetGrades.includes(myGrade)
+          : item.targetClassKey === myClassKey;
+
+        if (matchesMe) {
+          firedScheduledIdsRef.current.add(item.id);
+          const p = item.payload || {};
+          const incomingMedia: MediaSharePayload | null =
+            p.media && (p.media.type === 'link' || p.media.type === 'qr') ? p.media : null;
+          const dur = p.duration !== undefined && p.duration !== null ? Number(p.duration) : 0;
+
+          lastSyncTimeRef.current = now;
+          setAnnouncement(p.text || '');
+          setCurrentAnnouncementMedia(incomingMedia);
+          setCurrentAnnouncementColor(p.color || (incomingMedia?.type === 'qr' ? 'purple' : 'rose'));
+          setCurrentAnnouncementDuration(dur);
+          setIsPopupOpen(true);
+          setIsExited(false);
+          playNeonAlertSound();
+          if (incomingMedia) {
+            speakAnnouncementText(
+              incomingMedia.type === 'qr'
+                ? '예약된 QR 코드가 화면에 도착했습니다.'
+                : '예약된 유튜브 링크가 도착했습니다.'
+            );
+          } else if (p.text) {
+            speakAnnouncementText(p.text);
+          }
+
+          if ((window as any).electron?.ipcRenderer) {
+            (window as any).electron.ipcRenderer.send('trigger-my-call', {
+              timeout: dur,
+              isClassTime: false,
+            });
+          }
+
+          // 모든 대상 교실이 수신할 수 있도록 8초 후 Firebase 예약 항목 자동 정리
+          setTimeout(() => {
+            if (db) {
+              import('firebase/database')
+                .then(({ ref: dbRef, remove: dbRemove }) => {
+                  dbRemove(dbRef(db, `scheduledBroadcasts/${item.id}`)).catch(() => {});
+                })
+                .catch(() => {});
+            }
+          }, 8000);
+        }
+      } else if (viewMode === 'remote') {
+        // 리모컨에서도 예약 시각이 8초 지나면 목록에서 정리
+        if (now - item.scheduledAt > 8000) {
+          firedScheduledIdsRef.current.add(item.id);
+          setScheduledBroadcasts((prev) => prev.filter((x) => x.id !== item.id));
+          if (db) {
+            import('firebase/database')
+              .then(({ ref: dbRef, remove: dbRemove }) => {
+                dbRemove(dbRef(db, `scheduledBroadcasts/${item.id}`)).catch(() => {});
+              })
+              .catch(() => {});
+          }
+        }
+      }
+    });
+  }, [currentTime, scheduledBroadcasts, viewMode, schoolConfig.currentGrade, schoolConfig.currentClass]);
 
   useEffect(() => {
     const canPopupNow = !isClassTime() || schoolConfig.forcePopupDuringClass;
@@ -3933,6 +4090,31 @@ ${joinedStrings}
     setIsForcePopupSend(false);
   };
 
+  const handleCancelScheduledBroadcast = (id: string) => {
+    setScheduledBroadcasts((prev) => prev.filter((item) => item.id !== id));
+    try {
+      const bc = new BroadcastChannel('school_call_scheduled_channel');
+      bc.postMessage({ type: 'remove', id });
+      bc.close();
+    } catch (e) {}
+    if (db) {
+      import('firebase/database')
+        .then(({ ref: dbRef, remove: dbRemove }) => {
+          dbRemove(dbRef(db, `scheduledBroadcasts/${id}`)).catch(() => {});
+        })
+        .catch(() => {});
+    }
+  };
+
+  const handleFireScheduledNow = (item: ScheduledBroadcastItem) => {
+    handleCancelScheduledBroadcast(item.id);
+    const livePayload = { ...item.payload, time: Date.now() };
+    syncAnnouncement(item.targetPath, livePayload);
+    setSendSuccessMessage(`⚡ 예약 항목을 지금 바로 [${item.targetLabel}]으로 송출했습니다!`);
+    setSendSuccessToast(true);
+    setTimeout(() => setSendSuccessToast(false), 3500);
+  };
+
   const handleSendMediaShare = ({
     media,
     duration,
@@ -3940,6 +4122,8 @@ ${joinedStrings}
     isGlobal,
     targetGrades,
     color,
+    scheduledAt,
+    scheduledTimeLabel,
   }: {
     media: MediaSharePayload;
     duration: number;
@@ -3947,6 +4131,8 @@ ${joinedStrings}
     isGlobal: boolean;
     targetGrades: number[];
     color: 'rose' | 'blue' | 'emerald' | 'amber' | 'purple';
+    scheduledAt?: number | null;
+    scheduledTimeLabel?: string;
   }) => {
     const grade = schoolConfig.currentGrade || 1;
     const cls = schoolConfig.currentClass || 1;
@@ -3969,6 +4155,51 @@ ${joinedStrings}
       targetGrades: isGlobal && targetGrades.length > 0 ? targetGrades : null,
       media,
     };
+
+    // ⏰ 예약 송출 타이머가 설정된 경우: Firebase scheduledBroadcasts에 등록
+    if (scheduledAt && scheduledAt > nowTime) {
+      const targetLabel = isGlobal
+        ? targetGrades.length > 0
+          ? `${targetGrades.map((g) => `${g}학년`).join(', ')} 전체`
+          : '학교 전체 교실'
+        : `${grade}학년 ${cls}반`;
+      const jobId = `sch_${nowTime}_${Math.random().toString(36).slice(2, 7)}`;
+      const item: ScheduledBroadcastItem = JSON.parse(
+        JSON.stringify({
+          id: jobId,
+          scheduledAt,
+          scheduledTimeLabel: scheduledTimeLabel || new Date(scheduledAt).toTimeString().slice(0, 5),
+          targetPath,
+          targetClassKey: isGlobal ? null : classKey,
+          targetGrades: isGlobal && targetGrades.length > 0 ? targetGrades : null,
+          isGlobal,
+          targetLabel,
+          payload,
+          createdAt: nowTime,
+        })
+      );
+
+      setScheduledBroadcasts((prev) => [...prev, item].sort((a, b) => a.scheduledAt - b.scheduledAt));
+      try {
+        const bc = new BroadcastChannel('school_call_scheduled_channel');
+        bc.postMessage({ type: 'add', item });
+        bc.close();
+      } catch (e) {}
+      if (db) {
+        import('firebase/database')
+          .then(({ ref: dbRef, set: dbSet }) => {
+            dbSet(dbRef(db, `scheduledBroadcasts/${jobId}`), item).catch((err) => {
+              console.warn('Firebase scheduledBroadcasts save warning:', err?.message);
+            });
+          })
+          .catch(() => {});
+      }
+
+      setSendSuccessMessage(`⏰ ${item.scheduledTimeLabel}에 [${targetLabel}] 자동 송출이 예약되었습니다!`);
+      setSendSuccessToast(true);
+      setTimeout(() => setSendSuccessToast(false), 4000);
+      return;
+    }
 
     if (viewMode === 'classroom') {
       const matchesThisClass =
@@ -4974,6 +5205,9 @@ ${joinedStrings}
                   currentClass={schoolConfig.currentClass || 1}
                   schoolLevel={schoolConfig.schoolLevel}
                   onSendMedia={handleSendMediaShare}
+                  scheduledItems={scheduledBroadcasts}
+                  onCancelScheduled={handleCancelScheduledBroadcast}
+                  onFireScheduledNow={handleFireScheduledNow}
                   onPreviewLocal={(media) => setRemoteLocalMediaPreview(media)}
                 />
               </section>

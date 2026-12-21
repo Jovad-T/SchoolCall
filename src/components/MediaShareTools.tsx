@@ -19,8 +19,23 @@ import {
   ArrowRight,
   FileUp,
   Loader2,
+  AlarmClock,
+  Trash2,
 } from 'lucide-react';
 import { extractQrFromFile, ExtractedQrResult } from '../lib/qrExtractor';
+
+export interface ScheduledBroadcastItem {
+  id: string;
+  scheduledAt: number;
+  scheduledTimeLabel: string;
+  targetPath: string;
+  targetClassKey: string | null;
+  targetGrades: number[] | null;
+  isGlobal: boolean;
+  targetLabel: string;
+  payload: any;
+  createdAt: number;
+}
 
 export interface QueuedQrPayload {
   qrValue: string;
@@ -125,6 +140,46 @@ export function buildYouTubeEmbedUrl(rawUrl: string): string | null {
   return `https://www.youtube.com/embed/${encodeURIComponent(videoId)}?${params.toString()}`;
 }
 
+let ytApiPromise: Promise<any> | null = null;
+function loadYouTubeIframeApi(): Promise<any> {
+  if (typeof window === 'undefined') return Promise.resolve(null);
+  if ((window as any).YT?.Player) return Promise.resolve((window as any).YT);
+  if (ytApiPromise) return ytApiPromise;
+
+  ytApiPromise = new Promise((resolve) => {
+    let settled = false;
+    const finish = (val: any) => {
+      if (!settled) {
+        settled = true;
+        resolve(val);
+      }
+    };
+
+    const prevReady = (window as any).onYouTubeIframeAPIReady;
+    (window as any).onYouTubeIframeAPIReady = () => {
+      if (typeof prevReady === 'function') {
+        try { prevReady(); } catch {}
+      }
+      finish((window as any).YT || null);
+    };
+
+    if (!document.querySelector('script[src*="youtube.com/iframe_api"]')) {
+      const tag = document.createElement('script');
+      tag.src = 'https://www.youtube.com/iframe_api';
+      tag.async = true;
+      tag.onerror = () => finish(null);
+      document.head.appendChild(tag);
+    }
+
+    // 6초 내 API 로드 실패 시 일반 iframe 폴백
+    setTimeout(() => {
+      finish((window as any).YT?.Player ? (window as any).YT : null);
+    }, 6000);
+  });
+
+  return ytApiPromise;
+}
+
 export const FullscreenYouTubeOverlay: React.FC<{
   embedUrl: string;
   originalUrl: string;
@@ -143,7 +198,10 @@ export const FullscreenYouTubeOverlay: React.FC<{
   onJumpToQr,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
+  const playerHostRef = useRef<HTMLDivElement>(null);
   const iframeRef = useRef<HTMLIFrameElement>(null);
+  const [useFallbackIframe, setUseFallbackIframe] = useState(false);
+
   const onCloseToMainRef = useRef(onCloseToMain);
   onCloseToMainRef.current = onCloseToMain;
   const onVideoEndedRef = useRef(onVideoEnded);
@@ -151,24 +209,24 @@ export const FullscreenYouTubeOverlay: React.FC<{
   const onJumpToQrRef = useRef(onJumpToQr);
   onJumpToQrRef.current = onJumpToQr;
   const hasEndedRef = useRef(false);
-  const captionsDisabledOnPlayRef = useRef(false);
 
-  const sendPlayerHandshakeAndDisableCaptions = () => {
-    const win = iframeRef.current?.contentWindow;
-    if (!win) return;
-    const cmds = [
-      { event: 'listening', id: 1, channel: 'widget' },
-      { event: 'command', func: 'addEventListener', args: ['onStateChange'] },
-      { event: 'command', func: 'unloadModule', args: ['captions'] },
-      { event: 'command', func: 'unloadModule', args: ['cc'] },
-      { event: 'command', func: 'setOption', args: ['captions', 'track', {}] },
-      { event: 'command', func: 'setOption', args: ['cc', 'track', {}] },
-    ];
-    cmds.forEach((cmd) => {
-      try {
-        win.postMessage(JSON.stringify(cmd), 'https://www.youtube.com');
-      } catch {}
-    });
+  const videoId = extractYouTubeVideoId(originalUrl);
+  const startSeconds = extractYouTubeStartSeconds(originalUrl);
+  const listId = (() => {
+    try {
+      return new URL(normalizeShareUrl(originalUrl)).searchParams.get('list') || '';
+    } catch {
+      return '';
+    }
+  })();
+
+  const triggerEndedOnce = () => {
+    if (hasEndedRef.current) return;
+    hasEndedRef.current = true;
+    if (document.fullscreenElement) {
+      document.exitFullscreen?.().catch(() => {});
+    }
+    onVideoEndedRef.current();
   };
 
   useEffect(() => {
@@ -185,66 +243,102 @@ export const FullscreenYouTubeOverlay: React.FC<{
         onCloseToMainRef.current();
       }
     };
+    window.addEventListener('keydown', handleKeyDown);
 
-    const handleMessage = (event: MessageEvent) => {
-      if (
-        event.origin !== 'https://www.youtube.com' &&
-        event.origin !== 'https://www.youtube-nocookie.com'
-      ) {
-        return;
-      }
-      let data: any = event.data;
-      if (typeof data === 'string') {
-        try {
-          data = JSON.parse(data);
-        } catch {
+    let active = true;
+    let ytPlayer: any = null;
+    let endWatchInterval: any = null;
+
+    if (videoId) {
+      loadYouTubeIframeApi().then((YT) => {
+        if (!active) return;
+        if (!YT?.Player || !playerHostRef.current) {
+          setUseFallbackIframe(true);
           return;
         }
-      }
-      if (!data || typeof data !== 'object') return;
+        try {
+          const disableCaptions = (target: any) => {
+            try { target?.unloadModule?.('captions'); } catch {}
+            try { target?.unloadModule?.('cc'); } catch {}
+            try { target?.setOption?.('captions', 'track', {}); } catch {}
+          };
 
-      const state =
-        data.event === 'onStateChange'
-          ? data.info
-          : data.event === 'infoDelivery' && data.info && typeof data.info.playerState === 'number'
-          ? data.info.playerState
-          : null;
+          const playerVars: Record<string, any> = {
+            autoplay: 1,
+            rel: 0,
+            fs: 1,
+            modestbranding: 1,
+            iv_load_policy: 3,
+            cc_load_policy: 0,
+            playsinline: 1,
+            enablejsapi: 1,
+          };
+          if (window.location?.origin?.startsWith('http')) {
+            playerVars.origin = window.location.origin;
+          }
+          if (startSeconds > 0) playerVars.start = startSeconds;
+          if (listId) playerVars.list = listId;
 
-      // 재생 시작(1) 시 자막 모듈 한 번 더 확실하게 해제
-      if (state === 1 && !captionsDisabledOnPlayRef.current) {
-        captionsDisabledOnPlayRef.current = true;
-        sendPlayerHandshakeAndDisableCaptions();
-      }
+          ytPlayer = new YT.Player(playerHostRef.current, {
+            width: '100%',
+            height: '100%',
+            videoId,
+            playerVars,
+            events: {
+              onReady: (ev: any) => {
+                if (!active) return;
+                try {
+                  const iframeEl = ev.target?.getIframe?.();
+                  if (iframeEl) {
+                    iframeEl.setAttribute('referrerpolicy', 'strict-origin-when-cross-origin');
+                  }
+                } catch {}
+                disableCaptions(ev.target);
+                try { ev.target.playVideo?.(); } catch {}
+                setTimeout(() => disableCaptions(ev.target), 800);
+                setTimeout(() => disableCaptions(ev.target), 2000);
+              },
+              onStateChange: (ev: any) => {
+                if (!active) return;
+                if (ev.data === 1) {
+                  // PLAYING: 자막 강제 해제
+                  disableCaptions(ev.target);
+                } else if (ev.data === 0) {
+                  // ENDED: 영상 종료 시 즉시 QR 전환 또는 메인 복귀
+                  triggerEndedOnce();
+                }
+              },
+            },
+          });
 
-      // 영상 종료(0 = ENDED) 감지 -> 예약된 QR 자동 띄우기 또는 메인 복귀
-      if (state === 0 && !hasEndedRef.current) {
-        hasEndedRef.current = true;
-        if (document.fullscreenElement) {
-          document.exitFullscreen?.().catch(() => {});
+          // 보조 안전망: 일부 환경에서 종료 직전 상태 누락 방지
+          endWatchInterval = setInterval(() => {
+            if (!active || !ytPlayer || hasEndedRef.current) return;
+            try {
+              const st = ytPlayer.getPlayerState?.();
+              if (st === 0) {
+                triggerEndedOnce();
+              }
+            } catch {}
+          }, 500);
+        } catch {
+          setUseFallbackIframe(true);
         }
-        onVideoEndedRef.current();
-      }
-    };
-
-    window.addEventListener('keydown', handleKeyDown);
-    window.addEventListener('message', handleMessage);
-
-    // 플레이어 초기화 타이밍에 맞춰 이벤트 구독 및 자막(CC) 모듈 자동 해제
-    const t1 = setTimeout(sendPlayerHandshakeAndDisableCaptions, 500);
-    const t2 = setTimeout(sendPlayerHandshakeAndDisableCaptions, 1300);
-    const t3 = setTimeout(sendPlayerHandshakeAndDisableCaptions, 2600);
+      });
+    } else {
+      setUseFallbackIframe(true);
+    }
 
     return () => {
-      clearTimeout(t1);
-      clearTimeout(t2);
-      clearTimeout(t3);
+      active = false;
+      if (endWatchInterval) clearInterval(endWatchInterval);
       window.removeEventListener('keydown', handleKeyDown);
-      window.removeEventListener('message', handleMessage);
+      try { ytPlayer?.destroy?.(); } catch {}
       if (document.fullscreenElement === el) {
         document.exitFullscreen?.().catch(() => {});
       }
     };
-  }, []);
+  }, [videoId, startSeconds, listId]);
 
   const handleCloseClick = () => {
     if (document.fullscreenElement) {
@@ -303,16 +397,22 @@ export const FullscreenYouTubeOverlay: React.FC<{
         </button>
       </div>
 
-      <iframe
-        ref={iframeRef}
-        src={embedUrl}
-        onLoad={sendPlayerHandshakeAndDisableCaptions}
-        title={title || 'YouTube Fullscreen Player'}
-        className="w-full h-full border-0 flex-1"
-        allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
-        allowFullScreen
-        referrerPolicy="strict-origin-when-cross-origin"
-      />
+      {useFallbackIframe ? (
+        <iframe
+          ref={iframeRef}
+          src={embedUrl}
+          title={title || 'YouTube Fullscreen Player'}
+          className="w-full h-full border-0 flex-1"
+          allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
+          allowFullScreen
+          referrerPolicy="strict-origin-when-cross-origin"
+        />
+      ) : (
+        <div
+          ref={playerHostRef}
+          className="w-full h-full flex-1 [&_iframe]:w-full [&_iframe]:h-full [&_iframe]:border-0"
+        />
+      )}
     </div>,
     document.body
   );
@@ -448,9 +548,34 @@ export interface MediaSharePanelProps {
     isGlobal: boolean;
     targetGrades: number[];
     color: 'rose' | 'blue' | 'emerald' | 'amber' | 'purple';
+    scheduledAt?: number | null;
+    scheduledTimeLabel?: string;
   }) => void;
+  scheduledItems?: ScheduledBroadcastItem[];
+  onCancelScheduled?: (id: string) => void;
+  onFireScheduledNow?: (item: ScheduledBroadcastItem) => void;
   onPreviewLocal?: (media: MediaSharePayload, duration: number) => void;
   onClose?: () => void;
+}
+
+function getDefaultScheduleTimeStr(addMinutes = 5): string {
+  const d = new Date(Date.now() + addMinutes * 60 * 1000);
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+function resolveScheduledTimestamp(timeStr: string): number | null {
+  const match = String(timeStr || '').trim().match(/^(\d{1,2}):(\d{2})$/);
+  if (!match) return null;
+  const h = Number(match[1]);
+  const m = Number(match[2]);
+  if (h < 0 || h > 23 || m < 0 || m > 59) return null;
+  const target = new Date();
+  target.setHours(h, m, 0, 0);
+  if (target.getTime() <= Date.now()) {
+    // 이미 지난 시각이면 10초 이내 오차만 허용, 아니면 null 반환해서 사용자에게 안내
+    return null;
+  }
+  return target.getTime();
 }
 
 export const MediaSharePanel: React.FC<MediaSharePanelProps> = ({
@@ -460,6 +585,9 @@ export const MediaSharePanel: React.FC<MediaSharePanelProps> = ({
   currentClass,
   schoolLevel,
   onSendMedia,
+  scheduledItems = [],
+  onCancelScheduled,
+  onFireScheduledNow,
   onPreviewLocal,
   onClose,
 }) => {
@@ -482,6 +610,33 @@ export const MediaSharePanel: React.FC<MediaSharePanelProps> = ({
   const [isGlobal, setIsGlobal] = useState<boolean>(false);
   const [targetGrades, setTargetGrades] = useState<number[]>([]);
   const [statusMsg, setStatusMsg] = useState<string>('');
+
+  // ⏰ 예약 송출 타이머 상태
+  const [isScheduled, setIsScheduled] = useState<boolean>(false);
+  const [scheduledTime, setScheduledTime] = useState<string>(() => getDefaultScheduleTimeStr(5));
+  const [nowTick, setNowTick] = useState<number>(() => Date.now());
+
+  useEffect(() => {
+    if (scheduledItems.length === 0) return;
+    const t = setInterval(() => setNowTick(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [scheduledItems.length]);
+
+  const applyQuickScheduleMinutes = (mins: number) => {
+    setIsScheduled(true);
+    setScheduledTime(getDefaultScheduleTimeStr(mins));
+    setStatusMsg('');
+  };
+
+  const getValidatedSchedule = (): { scheduledAt: number | null; scheduledTimeLabel?: string } | null => {
+    if (!isScheduled) return { scheduledAt: null };
+    const ts = resolveScheduledTimestamp(scheduledTime);
+    if (!ts) {
+      setStatusMsg('예약 시각은 현재 시각보다 이후(오늘 남은 시간)로 설정해 주세요.');
+      return null;
+    }
+    return { scheduledAt: ts, scheduledTimeLabel: scheduledTime };
+  };
 
   // PDF / 이미지에서 QR 자동 추출 상태
   const [isExtractingQr, setIsExtractingQr] = useState(false);
@@ -582,6 +737,8 @@ export const MediaSharePanel: React.FC<MediaSharePanelProps> = ({
       setStatusMsg('유효한 링크 주소(예: youtube.com/..., https://...)를 입력해 주세요.');
       return;
     }
+    const sch = getValidatedSchedule();
+    if (!sch) return;
     setStatusMsg('');
     const media: MediaSharePayload = {
       type: 'link',
@@ -598,8 +755,11 @@ export const MediaSharePanel: React.FC<MediaSharePanelProps> = ({
       isGlobal,
       targetGrades: isGlobal ? targetGrades : [],
       color: youtubeId ? 'rose' : 'blue',
+      scheduledAt: sch.scheduledAt,
+      scheduledTimeLabel: sch.scheduledTimeLabel,
     });
 
+    if (sch.scheduledAt) setIsScheduled(false);
     if (onClose) onClose();
   };
 
@@ -609,6 +769,8 @@ export const MediaSharePanel: React.FC<MediaSharePanelProps> = ({
       setStatusMsg('QR 코드로 만들 링크 주소나 안내 문구를 입력해 주세요.');
       return;
     }
+    const sch = getValidatedSchedule();
+    if (!sch) return;
     setStatusMsg('');
     const qrUrl = isQrUrl ? normalizeShareUrl(trimmedQr) : '';
     const media: MediaSharePayload = {
@@ -625,8 +787,11 @@ export const MediaSharePanel: React.FC<MediaSharePanelProps> = ({
       isGlobal,
       targetGrades: isGlobal ? targetGrades : [],
       color: 'purple',
+      scheduledAt: sch.scheduledAt,
+      scheduledTimeLabel: sch.scheduledTimeLabel,
     });
 
+    if (sch.scheduledAt) setIsScheduled(false);
     if (onClose) onClose();
   };
 
@@ -655,6 +820,8 @@ export const MediaSharePanel: React.FC<MediaSharePanelProps> = ({
       setStatusMsg('2단계에 영상 종료 후 띄울 QR 코드 링크(또는 내용)를 입력해 주세요.');
       return;
     }
+    const sch = getValidatedSchedule();
+    if (!sch) return;
     setStatusMsg('');
     const queueQrUrl = isQueueQrUrl ? normalizeShareUrl(trimmedQueueQr) : '';
     const media: MediaSharePayload = {
@@ -676,10 +843,70 @@ export const MediaSharePanel: React.FC<MediaSharePanelProps> = ({
       isGlobal,
       targetGrades: isGlobal ? targetGrades : [],
       color: 'rose',
+      scheduledAt: sch.scheduledAt,
+      scheduledTimeLabel: sch.scheduledTimeLabel,
     });
 
+    if (sch.scheduledAt) setIsScheduled(false);
     if (onClose) onClose();
   };
+
+  const renderScheduleTimerBox = () => (
+    <div className={`rounded-2xl border p-3 space-y-2.5 transition-colors ${isScheduled ? 'bg-cyan-950/40 border-cyan-400/50' : 'bg-[#111] border-white/10'}`}>
+      <div className="flex items-center justify-between flex-wrap gap-2">
+        <label className="flex items-center gap-2 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={isScheduled}
+            onChange={(e) => {
+              setIsScheduled(e.target.checked);
+              if (e.target.checked) {
+                setScheduledTime(getDefaultScheduleTimeStr(5));
+              }
+              setStatusMsg('');
+            }}
+            className="w-4 h-4 accent-cyan-400 cursor-pointer"
+          />
+          <AlarmClock size={15} className={isScheduled ? 'text-cyan-300' : 'text-slate-400'} />
+          <span className={`text-xs font-black ${isScheduled ? 'text-cyan-200' : 'text-slate-300'}`}>
+            ⏰ 원하는 시간에 예약 송출 (타이머)
+          </span>
+        </label>
+        <div className="flex items-center gap-1 flex-wrap">
+          {[1, 3, 5, 10].map((m) => (
+            <button
+              key={m}
+              type="button"
+              onClick={() => applyQuickScheduleMinutes(m)}
+              className="px-2 py-0.5 rounded-md bg-white/5 hover:bg-cyan-500/20 text-cyan-200 border border-white/10 hover:border-cyan-400/40 text-[10px] font-bold cursor-pointer transition-colors"
+            >
+              +{m}분
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {isScheduled && (
+        <div className="flex items-center justify-between flex-wrap gap-3 pt-1">
+          <div className="flex items-center gap-2">
+            <span className="text-[11px] font-bold text-cyan-300">송출 시각:</span>
+            <input
+              type="time"
+              value={scheduledTime}
+              onChange={(e) => {
+                setScheduledTime(e.target.value);
+                setStatusMsg('');
+              }}
+              className="bg-[#0d1821] border border-cyan-400/50 rounded-xl px-3 py-1.5 text-sm font-mono font-black text-white outline-none focus:border-cyan-300 cursor-pointer"
+            />
+          </div>
+          <span className="text-[11px] text-cyan-200/80 font-bold">
+            ※ 리모컨을 닫아도 예약 시각에 전자칠판이 자동으로 실행합니다
+          </span>
+        </div>
+      )}
+    </div>
+  );
 
   const targetClassLabel = isGlobal
     ? targetGrades.length > 0
@@ -970,6 +1197,8 @@ export const MediaSharePanel: React.FC<MediaSharePanelProps> = ({
             )}
           </div>
 
+          {renderScheduleTimerBox()}
+
           {statusMsg && (
             <div className="text-xs font-bold text-rose-300 bg-rose-950/60 border border-rose-500/40 px-3 py-2 rounded-xl">
               ⚠️ {statusMsg}
@@ -981,8 +1210,12 @@ export const MediaSharePanel: React.FC<MediaSharePanelProps> = ({
             disabled={!queueYoutubeId || !trimmedQueueQr}
             className="w-full py-4 px-4 bg-gradient-to-r from-amber-500 via-rose-600 to-purple-600 hover:brightness-110 disabled:opacity-40 text-white font-black rounded-xl text-sm flex items-center justify-center gap-2 shadow-[0_0_20px_rgba(225,29,72,0.35)] active:scale-95 cursor-pointer disabled:cursor-not-allowed transition-all"
           >
-            <ListVideo size={18} />
-            <span>{`${targetClassLabel} 영상 → QR 연속(Queue) 전송`}</span>
+            {isScheduled ? <AlarmClock size={18} /> : <ListVideo size={18} />}
+            <span>
+              {isScheduled
+                ? `${scheduledTime}에 ${targetClassLabel} 영상 → QR 예약 송출`
+                : `${targetClassLabel} 영상 → QR 연속(Queue) 전송`}
+            </span>
           </button>
         </form>
       ) : activeTab === 'link' ? (
@@ -1156,6 +1389,8 @@ export const MediaSharePanel: React.FC<MediaSharePanelProps> = ({
             )}
           </div>
 
+          {renderScheduleTimerBox()}
+
           {statusMsg && (
             <div className="text-xs font-bold text-rose-300 bg-rose-950/60 border border-rose-500/40 px-3 py-2 rounded-xl">
               ⚠️ {statusMsg}
@@ -1190,8 +1425,12 @@ export const MediaSharePanel: React.FC<MediaSharePanelProps> = ({
               disabled={!isLinkValid}
               className="py-3.5 px-4 bg-gradient-to-r from-rose-600 to-red-600 hover:from-rose-500 hover:to-red-500 disabled:opacity-40 text-white font-black rounded-xl text-xs sm:text-sm flex items-center justify-center gap-2 shadow-[0_0_18px_rgba(225,29,72,0.35)] active:scale-95 cursor-pointer disabled:cursor-not-allowed transition-all"
             >
-              <Send size={16} className="shrink-0" />
-              <span>{`${targetClassLabel} 링크 전송`}</span>
+              {isScheduled ? <AlarmClock size={16} className="shrink-0" /> : <Send size={16} className="shrink-0" />}
+              <span>
+                {isScheduled
+                  ? `${scheduledTime} ${targetClassLabel} 예약 송출`
+                  : `${targetClassLabel} 링크 전송`}
+              </span>
             </button>
           </div>
         </form>
@@ -1418,6 +1657,8 @@ export const MediaSharePanel: React.FC<MediaSharePanelProps> = ({
             )}
           </div>
 
+          {renderScheduleTimerBox()}
+
           {statusMsg && (
             <div className="text-xs font-bold text-rose-300 bg-rose-950/60 border border-rose-500/40 px-3 py-2 rounded-xl">
               ⚠️ {statusMsg}
@@ -1442,11 +1683,95 @@ export const MediaSharePanel: React.FC<MediaSharePanelProps> = ({
               disabled={!trimmedQr}
               className="py-3.5 px-4 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 disabled:opacity-40 text-white font-black rounded-xl text-xs sm:text-sm flex items-center justify-center gap-2 shadow-[0_0_18px_rgba(147,51,234,0.35)] active:scale-95 cursor-pointer disabled:cursor-not-allowed transition-all"
             >
-              <QrCode size={16} className="shrink-0" />
-              <span>{mode === 'classroom' && !isGlobal ? '이 전자칠판에 QR 띄우기' : `${targetClassLabel} QR 화면 전송`}</span>
+              {isScheduled ? <AlarmClock size={16} className="shrink-0" /> : <QrCode size={16} className="shrink-0" />}
+              <span>
+                {isScheduled
+                  ? `${scheduledTime} ${targetClassLabel} QR 예약 송출`
+                  : `${targetClassLabel} QR 화면 전송`}
+              </span>
             </button>
           </div>
         </form>
+      )}
+
+      {/* ⏰ 예약된 송출 목록 */}
+      {scheduledItems.length > 0 && (
+        <div className="mt-4 pt-4 border-t border-white/10 space-y-2.5">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-black text-cyan-300 flex items-center gap-1.5">
+              <AlarmClock size={15} />
+              예약된 송출 목록 ({scheduledItems.length}건)
+            </span>
+            <span className="text-[10px] text-slate-400 font-bold">
+              지정 시각에 자동 송출됩니다
+            </span>
+          </div>
+          <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
+            {scheduledItems.map((item) => {
+              const remainSec = Math.max(0, Math.ceil((item.scheduledAt - nowTick) / 1000));
+              const remMin = Math.floor(remainSec / 60);
+              const remS = remainSec % 60;
+              const remText =
+                remainSec <= 0
+                  ? '송출 중...'
+                  : remMin > 0
+                  ? `${remMin}분 ${remS}초 후`
+                  : `${remS}초 후`;
+              const m = item.payload?.media as MediaSharePayload | undefined;
+              const badge = m?.followUpQr
+                ? '영상→QR Queue'
+                : m?.type === 'qr'
+                ? 'QR 코드'
+                : '유튜브·링크';
+              return (
+                <div
+                  key={item.id}
+                  className="bg-[#111] border border-cyan-500/30 rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-2"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5 flex-wrap mb-0.5">
+                      <span className="text-xs font-mono font-black text-cyan-300 bg-cyan-950/70 px-2 py-0.5 rounded border border-cyan-500/30">
+                        {item.scheduledTimeLabel}
+                      </span>
+                      <span className="text-[10px] font-bold text-amber-300">{remText}</span>
+                      <span className="text-[10px] font-bold text-slate-300 bg-white/10 px-1.5 py-0.5 rounded">
+                        {item.targetLabel}
+                      </span>
+                      <span className="text-[10px] font-bold text-purple-300 bg-purple-950/60 px-1.5 py-0.5 rounded border border-purple-500/30">
+                        {badge}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-200 font-bold truncate">
+                      {m?.title || item.payload?.text || m?.url || m?.qrValue}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {onFireScheduledNow && (
+                      <button
+                        type="button"
+                        onClick={() => onFireScheduledNow(item)}
+                        className="px-2.5 py-1.5 rounded-lg bg-emerald-600/80 hover:bg-emerald-500 text-white text-[11px] font-bold cursor-pointer"
+                        title="예약을 기다리지 않고 지금 바로 송출"
+                      >
+                        바로 송출
+                      </button>
+                    )}
+                    {onCancelScheduled && (
+                      <button
+                        type="button"
+                        onClick={() => onCancelScheduled(item.id)}
+                        className="p-1.5 rounded-lg bg-rose-950/80 hover:bg-rose-800 text-rose-300 hover:text-white border border-rose-700/50 cursor-pointer"
+                        title="예약 취소"
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
       )}
     </div>
   );
