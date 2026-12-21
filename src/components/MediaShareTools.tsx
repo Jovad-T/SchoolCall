@@ -17,7 +17,10 @@ import {
   Play,
   ListVideo,
   ArrowRight,
+  FileUp,
+  Loader2,
 } from 'lucide-react';
+import { extractQrFromFile, ExtractedQrResult } from '../lib/qrExtractor';
 
 export interface QueuedQrPayload {
   qrValue: string;
@@ -480,6 +483,78 @@ export const MediaSharePanel: React.FC<MediaSharePanelProps> = ({
   const [targetGrades, setTargetGrades] = useState<number[]>([]);
   const [statusMsg, setStatusMsg] = useState<string>('');
 
+  // PDF / 이미지에서 QR 자동 추출 상태
+  const [isExtractingQr, setIsExtractingQr] = useState(false);
+  const [extractProgressMsg, setExtractProgressMsg] = useState('');
+  const [extractInfoMsg, setExtractInfoMsg] = useState('');
+  const [extractedCandidates, setExtractedCandidates] = useState<ExtractedQrResult[]>([]);
+  const [isDragOverQr, setIsDragOverQr] = useState(false);
+  const [isDragOverQueueQr, setIsDragOverQueueQr] = useState(false);
+  const qrFileInputRef = useRef<HTMLInputElement>(null);
+  const queueQrFileInputRef = useRef<HTMLInputElement>(null);
+
+  const handleExtractQrFile = async (file: File, target: 'qr' | 'queue') => {
+    setIsExtractingQr(true);
+    setStatusMsg('');
+    setExtractInfoMsg('');
+    setExtractProgressMsg('파일 분석 준비 중...');
+    try {
+      const results = await extractQrFromFile(file, (msg) => setExtractProgressMsg(msg));
+      if (!results || results.length === 0) {
+        setExtractedCandidates([]);
+        setStatusMsg(
+          `[${file.name}]에서 QR 코드나 링크를 찾지 못했습니다. QR 부분이 선명한 PDF/이미지를 올려주세요.`
+        );
+        return;
+      }
+
+      setExtractedCandidates(results);
+      const first = results[0];
+      if (target === 'queue') {
+        setQueueQrValue(first.value);
+      } else {
+        setQrValue(first.value);
+      }
+
+      const qrOnlyCount = results.filter((r) => r.source === 'qr').length;
+      if (qrOnlyCount > 0) {
+        setExtractInfoMsg(
+          qrOnlyCount > 1
+            ? `✅ ${file.name}에서 QR 코드 ${qrOnlyCount}건을 추출했습니다! 아래에서 원하는 QR을 선택하세요.`
+            : `✅ ${file.name}에서 QR 코드를 자동 추출했습니다!`
+        );
+      } else {
+        setExtractInfoMsg(
+          `✅ QR 이미지는 없지만 ${file.name} 본문에서 링크 ${results.length}건을 추출해 QR로 변환했습니다!`
+        );
+      }
+    } catch (err: any) {
+      setStatusMsg(err?.message || 'PDF/이미지에서 QR 추출 중 오류가 발생했습니다.');
+    } finally {
+      setIsExtractingQr(false);
+      setExtractProgressMsg('');
+    }
+  };
+
+  const handlePasteQrImage = (
+    e: React.ClipboardEvent<HTMLTextAreaElement | HTMLInputElement>,
+    target: 'qr' | 'queue'
+  ) => {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      if (item.kind === 'file') {
+        const file = item.getAsFile();
+        if (file && (file.type.startsWith('image/') || file.type === 'application/pdf')) {
+          e.preventDefault();
+          handleExtractQrFile(file, target);
+          return;
+        }
+      }
+    }
+  };
+
   useEffect(() => {
     setActiveTab(initialTab);
   }, [initialTab]);
@@ -714,17 +789,57 @@ export const MediaSharePanel: React.FC<MediaSharePanelProps> = ({
           </div>
 
           {/* STEP 2: 영상 종료 후 자동 표시할 QR */}
-          <div className="bg-[#111] border border-purple-500/30 rounded-2xl p-4 space-y-3">
-            <div className="flex items-center justify-between gap-2">
+          <div
+            onDragOver={(e) => {
+              e.preventDefault();
+              setIsDragOverQueueQr(true);
+            }}
+            onDragLeave={() => setIsDragOverQueueQr(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setIsDragOverQueueQr(false);
+              const file = e.dataTransfer?.files?.[0];
+              if (file) handleExtractQrFile(file, 'queue');
+            }}
+            className={`bg-[#111] border rounded-2xl p-4 space-y-3 transition-colors ${
+              isDragOverQueueQr
+                ? 'border-purple-400 bg-purple-950/30 ring-2 ring-purple-500/40'
+                : 'border-purple-500/30'
+            }`}
+          >
+            <div className="flex items-center justify-between flex-wrap gap-2">
               <span className="text-xs font-black text-purple-300 flex items-center gap-1.5">
                 <span className="px-2 py-0.5 rounded-full bg-purple-600 text-white text-[10px]">STEP 2</span>
                 영상 종료 직후 자동 띄울 QR 코드
               </span>
-              {trimmedQueueQr && (
-                <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-purple-600/30 text-purple-200 border border-purple-400/40">
-                  QR 준비됨 ✓
-                </span>
-              )}
+              <div className="flex items-center gap-2">
+                <input
+                  ref={queueQrFileInputRef}
+                  type="file"
+                  accept=".pdf,application/pdf,image/*"
+                  className="hidden"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (file) handleExtractQrFile(file, 'queue');
+                    e.target.value = '';
+                  }}
+                />
+                <button
+                  type="button"
+                  disabled={isExtractingQr}
+                  onClick={() => queueQrFileInputRef.current?.click()}
+                  className="px-2.5 py-1 rounded-lg bg-purple-600/30 hover:bg-purple-600/50 text-purple-200 border border-purple-400/40 text-[11px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                  title="PDF 공문이나 QR 캡처 이미지를 올리면 QR 코드를 자동으로 추출합니다"
+                >
+                  {isExtractingQr ? <Loader2 size={12} className="animate-spin" /> : <FileUp size={12} />}
+                  <span>PDF·이미지 QR 추출</span>
+                </button>
+                {trimmedQueueQr && (
+                  <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-purple-600/30 text-purple-200 border border-purple-400/40">
+                    QR 준비됨 ✓
+                  </span>
+                )}
+              </div>
             </div>
             <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
               <div className="flex-1 space-y-2">
@@ -735,7 +850,8 @@ export const MediaSharePanel: React.FC<MediaSharePanelProps> = ({
                     setQueueQrValue(e.target.value);
                     if (statusMsg) setStatusMsg('');
                   }}
-                  placeholder="QR 링크/내용 (예: 구글 설문지, 패들렛, 카훗 주소)"
+                  onPaste={(e) => handlePasteQrImage(e, 'queue')}
+                  placeholder="QR 링크 입력, 또는 PDF/이미지 드래그·드롭 / Ctrl+V"
                   className="w-full bg-[#1a1a1a] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm font-bold text-white outline-none focus:border-purple-400"
                 />
                 <input
@@ -756,6 +872,36 @@ export const MediaSharePanel: React.FC<MediaSharePanelProps> = ({
                 </div>
               )}
             </div>
+            {isExtractingQr && extractProgressMsg && (
+              <div className="text-xs font-bold text-purple-300 flex items-center gap-1.5">
+                <Loader2 size={14} className="animate-spin shrink-0" />
+                <span>{extractProgressMsg}</span>
+              </div>
+            )}
+            {!isExtractingQr && extractInfoMsg && (
+              <div className="text-xs font-bold text-emerald-300 bg-emerald-950/50 border border-emerald-500/30 px-3 py-2 rounded-xl space-y-1.5">
+                <div>{extractInfoMsg}</div>
+                {extractedCandidates.length > 1 && (
+                  <div className="flex flex-wrap gap-1.5 pt-1">
+                    {extractedCandidates.map((cand, idx) => (
+                      <button
+                        key={`${cand.value}-${idx}`}
+                        type="button"
+                        onClick={() => setQueueQrValue(cand.value)}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border cursor-pointer truncate max-w-[240px] ${
+                          queueQrValue === cand.value
+                            ? 'bg-purple-600 text-white border-purple-300'
+                            : 'bg-black/40 text-slate-300 border-white/15 hover:bg-white/10'
+                        }`}
+                        title={cand.value}
+                      >
+                        #{idx + 1} {cand.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           {/* 공통 전송 옵션 */}
@@ -1053,20 +1199,95 @@ export const MediaSharePanel: React.FC<MediaSharePanelProps> = ({
         <form onSubmit={handleSubmitQr} className="space-y-4">
           <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-start">
             <div className="md:col-span-7 space-y-3">
-              <div className="space-y-1.5">
-                <label className="text-xs font-bold text-slate-300 flex items-center gap-1.5">
-                  <QrCode size={14} className="text-purple-400" />
-                  QR 코드로 변환할 링크(URL) 또는 내용
-                </label>
+              <div
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setIsDragOverQr(true);
+                }}
+                onDragLeave={() => setIsDragOverQr(false)}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setIsDragOverQr(false);
+                  const file = e.dataTransfer?.files?.[0];
+                  if (file) handleExtractQrFile(file, 'qr');
+                }}
+                className="space-y-1.5"
+              >
+                <div className="flex items-center justify-between flex-wrap gap-2">
+                  <label className="text-xs font-bold text-slate-300 flex items-center gap-1.5">
+                    <QrCode size={14} className="text-purple-400" />
+                    QR 코드로 변환할 링크(URL) 또는 내용
+                  </label>
+                  <input
+                    ref={qrFileInputRef}
+                    type="file"
+                    accept=".pdf,application/pdf,image/*"
+                    className="hidden"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (file) handleExtractQrFile(file, 'qr');
+                      e.target.value = '';
+                    }}
+                  />
+                  <button
+                    type="button"
+                    disabled={isExtractingQr}
+                    onClick={() => qrFileInputRef.current?.click()}
+                    className="px-2.5 py-1 rounded-lg bg-purple-600/30 hover:bg-purple-600/50 text-purple-200 border border-purple-400/40 text-[11px] font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50 transition-colors"
+                    title="공문 PDF나 QR 이미지를 올리면 QR 코드를 자동으로 추출합니다"
+                  >
+                    {isExtractingQr ? <Loader2 size={13} className="animate-spin" /> : <FileUp size={13} />}
+                    <span>PDF · 이미지에서 QR 추출</span>
+                  </button>
+                </div>
                 <textarea
                   value={qrValue}
                   onChange={(e) => {
                     setQrValue(e.target.value);
                     if (statusMsg) setStatusMsg('');
                   }}
-                  placeholder="예: https://forms.gle/... 또는 패들렛/카훗/유튜브 링크, 안내 문구"
-                  className="w-full h-24 bg-[#111] border border-white/20 rounded-xl p-3.5 text-sm font-bold text-white outline-none focus:border-purple-400 resize-none leading-relaxed"
+                  onPaste={(e) => handlePasteQrImage(e, 'qr')}
+                  placeholder={
+                    isDragOverQr
+                      ? '여기에 PDF 또는 이미지를 놓으면 QR을 자동 추출합니다!'
+                      : '예: https://forms.gle/... 또는 PDF/이미지 드래그·드롭, 캡처 이미지 Ctrl+V 붙여넣기'
+                  }
+                  className={`w-full h-24 bg-[#111] border rounded-xl p-3.5 text-sm font-bold text-white outline-none resize-none leading-relaxed transition-colors ${
+                    isDragOverQr
+                      ? 'border-purple-400 bg-purple-950/30 ring-2 ring-purple-500/40'
+                      : 'border-white/20 focus:border-purple-400'
+                  }`}
                 />
+                {isExtractingQr && extractProgressMsg && (
+                  <div className="text-xs font-bold text-purple-300 flex items-center gap-1.5 px-1">
+                    <Loader2 size={14} className="animate-spin shrink-0" />
+                    <span>{extractProgressMsg}</span>
+                  </div>
+                )}
+                {!isExtractingQr && extractInfoMsg && (
+                  <div className="text-xs font-bold text-emerald-300 bg-emerald-950/50 border border-emerald-500/30 px-3 py-2 rounded-xl space-y-1.5">
+                    <div>{extractInfoMsg}</div>
+                    {extractedCandidates.length > 1 && (
+                      <div className="flex flex-wrap gap-1.5 pt-1">
+                        {extractedCandidates.map((cand, idx) => (
+                          <button
+                            key={`${cand.value}-${idx}`}
+                            type="button"
+                            onClick={() => setQrValue(cand.value)}
+                            className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border cursor-pointer truncate max-w-[240px] ${
+                              qrValue === cand.value
+                                ? 'bg-purple-600 text-white border-purple-300'
+                                : 'bg-black/40 text-slate-300 border-white/15 hover:bg-white/10'
+                            }`}
+                            title={cand.value}
+                          >
+                            #{idx + 1} {cand.label}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
 
               <div className="space-y-1.5">
