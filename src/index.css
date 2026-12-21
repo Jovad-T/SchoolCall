@@ -55,3 +55,193 @@
     display: none;
   }
 }
+
+/* ☀️ 스마트 리모컨 라이트 모드 테마 */
+.remote-light {
+  background-color: #f1f5f9 !important;
+  color: #0f172a !important;
+}
+
+.remote-light header {
+  background-color: #ffffff !important;
+  border-bottom-color: #e2e8f0 !important;
+  box-shadow: 0 1px 10px rgba(15, 23, 42, 0.05);
+}
+
+.remote-light section.bg-\[\#1a1a1a\],
+.remote-light div.bg-\[\#1a1a1a\],
+.remote-light .bg-\[\#1a1a1a\] {
+  background-color: #ffffff !important;
+  border-color: #e2e8f0 !important;
+  box-shadow: 0 2px 12px rgba(15, 23, 42, 0.05);
+}
+
+.remote-light .bg-\[\#161616\],
+.remote-light .bg-\[\#111\],
+.remote-light .bg-\[\#111111\],
+.remote-light .bg-\[\#0d1821\] {
+  background-color: #f8fafc !important;
+  border-color: #cbd5e1 !important;
+}
+
+.remote-light .bg-\[\#222\],
+.remote-light .bg-\[\#2a2a2a\],
+.remote-light .bg-slate-800 {
+  background-color: #f1f5f9 !important;
+  border-color: #cbd5e1 !important;
+  color: #1e293b !important;
+}
+
+.remote-light .bg-\[\#222\]:hover,
+.remote-light .bg-\[\#2a2a2a\]:hover,
+.remote-light .bg-slate-800:hover {
+  background-color: #e2e8f0 !important;
+}
+
+.remote-light .bg-\[\#251515\] {
+  background-color: #fff1f2 !important;
+  border-color: #f43f5e !important;
+}
+
+.remote-light .bg-white\/5,
+.remote-light .bg-white\/10,
+.remote-light .bg-black\/50,
+.remote-light .bg-black\/40,
+.remote-light .bg-black\/30 {
+  background-color: #f1f5f9 !important;
+  border-color: #cbd5e1 !important;
+}
+
+.remote-light .border-white\/10,
+.remote-light .border-white\/15,
+.remote-light .border-white\/20,
+.remote-light .border-white\/5 {
+  border-color: #cbd5e1 !important;
+}
+
+.remote-light .border-amber-900\/40,
+.remote-light .border-purple-900\/50,
+.remote-light .border-blue-900\/40,
+.remote-light .border-blue-900\/50 {
+  border-color: #cbd5e1 !important;
+}
+
+/* 라이트 모드 시맨틱 배지/안내 박스 */
+.remote-light [class*="bg-amber-950"] {
+  background-color: #fef3c7 !important;
+  border-color: #f59e0b !important;
+}
+.remote-light [class*="bg-rose-950"] {
+  background-color: #ffe4e6 !important;
+  border-color: #fb7185 !important;
+}
+.remote-light [class*="bg-emerald-950"] {
+  background-color: #d1fae5 !important;
+  border-color: #34d399 !important;
+}
+.remote-light [class*="bg-purple-950"] {
+  background-color: #f3e8ff !important;
+  border-color: #c084fc !important;
+}
+.remote-light [class*="bg-cyan-950"] {
+  background-color: #cffafe !important;
+  border-color: #22d3ee !important;
+}
+
+/* 라이트 모드 텍스트 가독성 */
+.remote-light .text-white {
+  color: #0f172a !important;
+}
+.remote-light .text-slate-200,
+.remote-light .text-slate-300 {
+  color: #334155 !important;
+}
+.remote-light .text-slate-400 {
+  color: #475569 !important;
+}
+.remote-light .text-slate-500 {
+  color: #64748b !important;
+}
+.remote-light .text-amber-400,
+.remote-light .text-amber-300,
+.remote-light .text-amber-200,
+.remote-light .text-amber-400\/80 {
+  color: #b45309 !important;
+}
+.remote-light .text-emerald-400,
+.remote-light .text-emerald-300,
+.remote-light .text-emerald-200 {
+  color: #047857 !important;
+}
+.remote-light .text-rose-400,
+.remote-light .text-rose-300,
+.remote-light .text-rose-200 {
+  color: #be123c !important;
+}
+.remote-light .text-purple-400,
+.remote-light .text-purple-300,
+.remote-light .text-purple-200 {
+  color: #7e22ce !important;
+}
+.remote-light .text-cyan-300,
+.remote-light .text-cyan-200,
+.remote-light .text-cyan-200\/80 {
+  color: #0e7490 !important;
+}
+.remote-light .text-blue-400 {
+  color: #1d4ed8 !important;
+}
+
+/* 입력창 / 셀렉트 옵션 */
+.remote-light input,
+.remote-light textarea,
+.remote-light select {
+  color: #0f172a !important;
+  background-color: #f8fafc !important;
+}
+.remote-light input::placeholder,
+.remote-light textarea::placeholder {
+  color: #94a3b8 !important;
+}
+.remote-light select option {
+  background-color: #ffffff !important;
+  color: #0f172a !important;
+}
+
+/* 솔리드 컬러 액션 버튼/배지의 흰색 텍스트 보호 */
+.remote-light [class*="bg-rose-600"],
+.remote-light [class*="bg-rose-500"],
+.remote-light [class*="bg-blue-600"],
+.remote-light [class*="bg-emerald-600"],
+.remote-light [class*="bg-emerald-500"],
+.remote-light [class*="bg-indigo-600"],
+.remote-light [class*="bg-purple-600"],
+.remote-light [class*="bg-amber-600"],
+.remote-light [class*="bg-gradient-to-r"] {
+  color: #ffffff !important;
+}
+.remote-light [class*="bg-rose-600"] *,
+.remote-light [class*="bg-rose-500"] *,
+.remote-light [class*="bg-blue-600"] *,
+.remote-light [class*="bg-emerald-600"] *,
+.remote-light [class*="bg-emerald-500"] *,
+.remote-light [class*="bg-indigo-600"] *,
+.remote-light [class*="bg-purple-600"] *,
+.remote-light [class*="bg-amber-600"] *,
+.remote-light [class*="bg-gradient-to-r"] * {
+  color: #ffffff !important;
+}
+/* amber-500 선택 버튼은 검정 텍스트 유지 */
+.remote-light .bg-amber-500,
+.remote-light .bg-amber-500 * {
+  color: #0f172a !important;
+}
+/* Queue 배너(from-amber-950/40)는 파스텔 배경 + 진한 텍스트 */
+.remote-light [class*="from-amber-950"] {
+  background: linear-gradient(90deg, #fef3c7, #ffe4e6, #f3e8ff) !important;
+  border-color: #f59e0b !important;
+  color: #78350f !important;
+}
+.remote-light [class*="from-amber-950"] * {
+  color: #78350f !important;
+}

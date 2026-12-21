@@ -2,7 +2,7 @@ import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import * as XLSX from 'xlsx';
 import { callUnifiedAi } from './lib/gemini';
 import { motion, AnimatePresence } from 'motion/react';
-import { Bell, Clock, Settings, X, Calendar, Utensils, BookOpen, Volume2, ShieldAlert, LogOut, Send, Monitor, Smartphone, Wrench, ArrowLeft, CheckCircle2, User, MapPin, Layers, Plus, Trash2, Edit3, Upload, FileText, Image as ImageIcon, Database, Key, Lock, Loader2, Maximize, Minimize, Moon, RefreshCw, Save, ChevronLeft, ChevronRight, Eye, EyeOff, Link2, QrCode, ExternalLink, Youtube } from 'lucide-react';
+import { Bell, Clock, Settings, X, Calendar, Utensils, BookOpen, Volume2, ShieldAlert, LogOut, Send, Monitor, Smartphone, Wrench, ArrowLeft, CheckCircle2, User, MapPin, Layers, Plus, Trash2, Edit3, Upload, FileText, Image as ImageIcon, Database, Key, Lock, Loader2, Maximize, Minimize, Moon, Sun, RefreshCw, Save, ChevronLeft, ChevronRight, Eye, EyeOff, Link2, QrCode, ExternalLink, Youtube } from 'lucide-react';
 import { MediaSharePayload, MediaSharePanel, MediaSharePopupContent, LocalMediaPreviewModal, ScheduledBroadcastItem } from './components/MediaShareTools';
 
 // 🔥 Firebase 실시간 통신 모듈 불러오기
@@ -34,7 +34,7 @@ try {
 }
 
 export const APP_VERSION = 'v1.3.10';
-export const WEB_BUILD_ID = '20261221-11';
+export const WEB_BUILD_ID = '20261221-12';
 
 const AutoFitMealList: React.FC<{
   mealData: any;
@@ -795,6 +795,20 @@ export default function App() {
     const d = new Date().getDay();
     return (d >= 1 && d <= 5) ? String(d) : '1';
   });
+  const [remoteTheme, setRemoteTheme] = useState<'dark' | 'light'>(() => {
+    try {
+      return localStorage.getItem('remote_theme_mode') === 'light' ? 'light' : 'dark';
+    } catch {
+      return 'dark';
+    }
+  });
+  const toggleRemoteTheme = () => {
+    setRemoteTheme((prev) => {
+      const next = prev === 'dark' ? 'light' : 'dark';
+      try { localStorage.setItem('remote_theme_mode', next); } catch {}
+      return next;
+    });
+  };
 
   const [adminDate, setAdminDate] = useState(() => {
     const now = new Date();
@@ -4825,7 +4839,7 @@ ${joinedStrings}
 
   if (viewMode === 'remote') {
     return (
-      <div className="h-screen w-full bg-[#111111] text-white flex flex-col select-none overflow-y-auto" style={{ WebkitAppRegion: "drag" } as any}>
+      <div className={`h-screen w-full bg-[#111111] text-white flex flex-col select-none overflow-y-auto transition-colors duration-200 ${remoteTheme === 'light' ? 'remote-light' : ''}`} style={{ WebkitAppRegion: "drag" } as any}>
         <header className="h-16 px-6 lg:px-10 bg-[#161616] border-b border-white/10 flex items-center justify-between shrink-0 sticky top-0 z-30">
           <div className="flex items-center gap-3">
             <button onClick={handleGoHome} style={{ WebkitAppRegion: "no-drag" } as any} className="p-2 px-3 rounded-xl bg-white/10 text-emerald-300 hover:bg-white/20 cursor-pointer flex items-center gap-1.5 text-xs font-bold border border-white/10" title="홈 화면으로 이동 및 고정 해제">
@@ -4835,7 +4849,7 @@ ${joinedStrings}
               📱 {schoolConfig.currentGrade}학년 {schoolConfig.currentClass}반 스마트 리모컨 <span className="text-xs font-mono bg-black/50 text-amber-400/80 px-2 py-0.5 rounded border border-white/10 font-normal">{APP_VERSION}</span>{renderUpdateBadge()}
             </h1>
           </div>
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2.5">
             {/* ⏱️ 리모컨 실시간 카운트다운 타이머 */}
             {(() => {
               const prog = getScheduleProgress();
@@ -4851,6 +4865,16 @@ ${joinedStrings}
                 </div>
               );
             })()}
+            <button
+              type="button"
+              onClick={toggleRemoteTheme}
+              style={{ WebkitAppRegion: "no-drag" } as any}
+              className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-amber-300 text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors border border-white/15 shadow-sm"
+              title={remoteTheme === 'light' ? '다크 모드로 전환' : '라이트 모드로 전환'}
+            >
+              {remoteTheme === 'light' ? <Moon size={14} /> : <Sun size={14} />}
+              <span>{remoteTheme === 'light' ? '다크 모드' : '라이트 모드'}</span>
+            </button>
             <button
               type="button"
               onClick={() => {
