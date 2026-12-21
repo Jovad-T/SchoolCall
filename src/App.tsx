@@ -34,7 +34,7 @@ try {
 }
 
 export const APP_VERSION = 'v1.3.10';
-export const WEB_BUILD_ID = '20261221-6';
+export const WEB_BUILD_ID = '20261221-7';
 
 export const getTodayDateKey = (d: Date = new Date()) => {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -2432,30 +2432,49 @@ export default function App() {
     return `${sch.startH || '09'}:${sch.startM || '00'} - ${sch.endH || '10'}:${sch.endM || '00'}`;
   };
 
-  const getSubjectIcon = (subject: string) => {
-    if (!subject || subject === '-') return '📝';
-    const s = subject.replace(/\s+/g, ''); 
-    if (s.includes('국어') || s.includes('문학') || s.includes('화법') || s.includes('언어')) return '📜';
-    if (s.includes('수학') || s.includes('미적분') || s.includes('기하') || s.includes('확률') || s.includes('통계')) return '📐';
-    if (s.includes('영어') || s.includes('English') || s.includes('독해')) return '🔤';
-    if (s.includes('프랑스어')) return '🗼';
-    if (s.includes('일본어')) return '🌸';
-    if (s.includes('중국어')) return '🐼';
-    if (s.includes('외국어') || s.includes('회화')) return '🗣️';
-    if (s.includes('물리') || s.includes('역학')) return '⚛️';
-    if (s.includes('화학') || s.includes('물질대사') || s.includes('물질')) return '🧪';
-    if (s.includes('생명') || s.includes('생물') || s.includes('세포와') || s.includes('세모와')) return '🧬';
-    if (s.includes('지구과학') || s.includes('지구') || s.includes('우주') || s.includes('환경')) return '🌍';
-    if (s.includes('과학')) return '🔬';
-    if (s.includes('역사') || s.includes('한국사') || s.includes('세계사') || s.includes('동아시아')) return '🏛️';
-    if (s.includes('사회') || s.includes('지리') || s.includes('경제') || s.includes('윤리') || s.includes('정치') || s.includes('법')) return '⚖️';
-    if (s.includes('미술') || s.includes('드로잉') || s.includes('디자인') || s.includes('감상') || s.includes('매체')) return '🎨';
-    if (s.includes('음악') || s.includes('합창') || s.includes('미디어')) return '🎵';
-    if (s.includes('체육') || s.includes('스포츠') || s.includes('운동')) return '⚽';
-    if (s.includes('정보') || s.includes('컴퓨터') || s.includes('코딩') || s.includes('프로그래밍')) return '💻';
-    if (s.includes('기술') || s.includes('가정')) return '🏠';
-    if (s.includes('진로') || s.includes('직업') || s.includes('창체') || s.includes('자율')) return '🧭';
-    return '📚'; 
+  const getSubjectIconInfo = (subject: string): { key: string; emoji: string } => {
+    if (!subject || subject === '-') return { key: 'memo', emoji: '📝' };
+    const s = subject.replace(/\s+/g, '');
+    if (s.includes('국어') || s.includes('문학') || s.includes('화법') || s.includes('언어')) return { key: 'korean', emoji: '📜' };
+    if (s.includes('수학') || s.includes('미적분') || s.includes('기하') || s.includes('확률') || s.includes('통계')) return { key: 'math', emoji: '📐' };
+    if (s.includes('영어') || s.includes('English') || s.includes('독해')) return { key: 'english', emoji: '🔤' };
+    if (s.includes('프랑스어')) return { key: 'french', emoji: '🗼' };
+    if (s.includes('일본어')) return { key: 'japanese', emoji: '🌸' };
+    if (s.includes('중국어')) return { key: 'chinese', emoji: '🐼' };
+    if (s.includes('외국어') || s.includes('회화')) return { key: 'language', emoji: '🗣️' };
+    if (s.includes('물리') || s.includes('역학')) return { key: 'physics', emoji: '⚛️' };
+    if (s.includes('화학') || s.includes('물질대사') || s.includes('물질')) return { key: 'chemistry', emoji: '🧪' };
+    if (s.includes('생명') || s.includes('생물') || s.includes('세포와') || s.includes('세모와')) return { key: 'biology', emoji: '🧬' };
+    if (s.includes('지구과학') || s.includes('지구') || s.includes('우주') || s.includes('환경')) return { key: 'earth', emoji: '🌍' };
+    if (s.includes('과학')) return { key: 'science', emoji: '🔬' };
+    if (s.includes('역사') || s.includes('한국사') || s.includes('세계사') || s.includes('동아시아')) return { key: 'history', emoji: '🏛️' };
+    if (s.includes('사회') || s.includes('지리') || s.includes('경제') || s.includes('윤리') || s.includes('정치') || s.includes('법')) return { key: 'social', emoji: '⚖️' };
+    if (s.includes('미술') || s.includes('드로잉') || s.includes('디자인') || s.includes('감상') || s.includes('매체')) return { key: 'art', emoji: '🎨' };
+    if (s.includes('음악') || s.includes('합창') || s.includes('미디어')) return { key: 'music', emoji: '🎵' };
+    if (s.includes('체육') || s.includes('스포츠') || s.includes('운동')) return { key: 'pe', emoji: '⚽' };
+    if (s.includes('정보') || s.includes('컴퓨터') || s.includes('코딩') || s.includes('프로그래밍')) return { key: 'cs', emoji: '💻' };
+    if (s.includes('기술') || s.includes('가정')) return { key: 'home', emoji: '🏠' };
+    if (s.includes('진로') || s.includes('직업') || s.includes('창체') || s.includes('자율')) return { key: 'career', emoji: '🧭' };
+    return { key: 'books', emoji: '📚' };
+  };
+
+  const renderSubject3DIcon = (subject: string, compact: boolean) => {
+    const info = getSubjectIconInfo(subject);
+    const sizeCls = compact ? 'w-14 h-14' : 'w-[84px] h-[84px]';
+    return (
+      <img
+        src={`./icons/subjects-3d/${info.key}.png`}
+        alt={subject || '과목 아이콘'}
+        draggable={false}
+        className={`${sizeCls} object-contain select-none drop-shadow-[0_8px_10px_rgba(15,23,42,0.22)] transition-transform duration-300`}
+        onError={(e) => {
+          const target = e.currentTarget;
+          target.style.display = 'none';
+          const fallback = target.nextElementSibling as HTMLElement | null;
+          if (fallback) fallback.style.display = 'inline-block';
+        }}
+      />
+    );
   };
 
   const handleModeSelect = (mode: 'classroom' | 'remote' | 'admin') => {
@@ -7457,14 +7476,79 @@ ${joinedStrings}
                 return nowTotal >= startTotal && nowTotal < endTotal;
               })();
 
-              const colors = [
-                'bg-[#fefce8] text-slate-800 rotate-[0.5deg]',
-                'bg-[#fff1f2] text-slate-800 rotate-[-0.8deg]',
-                'bg-[#f0fdf4] text-slate-800 rotate-[1.0deg]',
-                'bg-[#f0f9ff] text-slate-800 rotate-[-0.5deg]',
-                'bg-[#fdf4ff] text-slate-800 rotate-[0.7deg]',
-                'bg-[#fff7ed] text-slate-800 rotate-[-0.3deg]'
+              const postItThemes = [
+                {
+                  card: 'bg-[#fffbeb] border-[#fde68a] text-slate-800 rotate-[0.7deg]',
+                  dotColor: 'rgba(217,119,6,0.12)',
+                  tapeBg: 'repeating-linear-gradient(-45deg, rgba(251,146,60,0.48), rgba(251,146,60,0.48) 6px, rgba(254,215,170,0.72) 6px, rgba(254,215,170,0.72) 12px)',
+                  tapeRotate: '-rotate-2',
+                  badge: 'bg-amber-200/80 text-amber-900 border-amber-300/80',
+                  halo: 'bg-amber-100/70 ring-amber-200/70',
+                  foldColor: '#fcd34d',
+                  doodle: '✦',
+                  doodleColor: 'text-amber-300',
+                },
+                {
+                  card: 'bg-[#fff1f2] border-[#fecdd3] text-slate-800 rotate-[-0.9deg]',
+                  dotColor: 'rgba(225,29,72,0.10)',
+                  tapeBg: 'radial-gradient(circle, rgba(255,255,255,0.75) 2px, transparent 2.5px), linear-gradient(90deg, rgba(251,113,133,0.52), rgba(244,114,182,0.52))',
+                  tapeSize: '10px 10px, 100% 100%',
+                  tapeRotate: 'rotate-2',
+                  badge: 'bg-rose-200/80 text-rose-900 border-rose-300/80',
+                  halo: 'bg-rose-100/70 ring-rose-200/70',
+                  foldColor: '#fda4af',
+                  doodle: '♥',
+                  doodleColor: 'text-rose-300',
+                },
+                {
+                  card: 'bg-[#ecfdf5] border-[#a7f3d0] text-slate-800 rotate-[1.0deg]',
+                  dotColor: 'rgba(5,150,105,0.11)',
+                  tapeBg: 'repeating-linear-gradient(45deg, rgba(52,211,153,0.46), rgba(52,211,153,0.46) 6px, rgba(209,250,229,0.78) 6px, rgba(209,250,229,0.78) 12px)',
+                  tapeRotate: '-rotate-1',
+                  badge: 'bg-emerald-200/80 text-emerald-900 border-emerald-300/80',
+                  halo: 'bg-emerald-100/70 ring-emerald-200/70',
+                  foldColor: '#6ee7b7',
+                  doodle: '✿',
+                  doodleColor: 'text-emerald-300',
+                },
+                {
+                  card: 'bg-[#f0f9ff] border-[#bae6fd] text-slate-800 rotate-[-0.6deg]',
+                  dotColor: 'rgba(2,132,199,0.10)',
+                  tapeBg: 'radial-gradient(circle, rgba(255,255,255,0.8) 2px, transparent 2.5px), linear-gradient(90deg, rgba(56,189,248,0.5), rgba(129,140,248,0.5))',
+                  tapeSize: '10px 10px, 100% 100%',
+                  tapeRotate: 'rotate-1',
+                  badge: 'bg-sky-200/80 text-sky-900 border-sky-300/80',
+                  halo: 'bg-sky-100/70 ring-sky-200/70',
+                  foldColor: '#7dd3fc',
+                  doodle: '★',
+                  doodleColor: 'text-sky-300',
+                },
+                {
+                  card: 'bg-[#faf5ff] border-[#e9d5ff] text-slate-800 rotate-[0.8deg]',
+                  dotColor: 'rgba(147,51,234,0.10)',
+                  tapeBg: 'repeating-linear-gradient(-45deg, rgba(192,132,252,0.5), rgba(192,132,252,0.5) 6px, rgba(243,232,255,0.8) 6px, rgba(243,232,255,0.8) 12px)',
+                  tapeRotate: '-rotate-2',
+                  badge: 'bg-purple-200/80 text-purple-900 border-purple-300/80',
+                  halo: 'bg-purple-100/70 ring-purple-200/70',
+                  foldColor: '#d8b4fe',
+                  doodle: '✧',
+                  doodleColor: 'text-purple-300',
+                },
+                {
+                  card: 'bg-[#fff7ed] border-[#fed7aa] text-slate-800 rotate-[-0.5deg]',
+                  dotColor: 'rgba(234,88,12,0.10)',
+                  tapeBg: 'radial-gradient(circle, rgba(255,255,255,0.8) 2px, transparent 2.5px), linear-gradient(90deg, rgba(251,146,60,0.48), rgba(250,204,21,0.48))',
+                  tapeSize: '10px 10px, 100% 100%',
+                  tapeRotate: 'rotate-2',
+                  badge: 'bg-orange-200/80 text-orange-900 border-orange-300/80',
+                  halo: 'bg-orange-100/70 ring-orange-200/70',
+                  foldColor: '#fdba74',
+                  doodle: '❀',
+                  doodleColor: 'text-orange-300',
+                },
               ];
+              const pt = postItThemes[idx % postItThemes.length];
+              const iconInfo = getSubjectIconInfo(item.subject);
               const effectiveDay = (currentDayOfWeekStr >= '1' && currentDayOfWeekStr <= '5') ? currentDayOfWeekStr : '1';
               const detailKey = `${currentKey}-${effectiveDay}-${idx + 1}`;
               const rawDetail = timetableDetails[detailKey] 
@@ -7485,38 +7569,72 @@ ${joinedStrings}
               return (
                 <div 
                   key={idx} 
-                  className={`${colors[idx % colors.length]} rounded-3xl px-3 py-3.5 flex flex-col justify-between shadow-xl font-handwriting relative border border-black/5 h-full min-h-0 select-none`}
+                  className={`${pt.card} rounded-[26px] rounded-br-[6px] px-3.5 py-3.5 flex flex-col justify-between shadow-[0_12px_26px_rgba(0,0,0,0.22)] font-handwriting relative border-2 h-full min-h-0 select-none transition-transform duration-300 ${
+                    isCurrent ? 'ring-[4px] ring-rose-400/90 shadow-[0_0_28px_rgba(244,63,94,0.38)] scale-[1.015] z-10' : ''
+                  }`}
+                  style={{
+                    backgroundImage: `radial-gradient(${pt.dotColor} 1.4px, transparent 1.4px)`,
+                    backgroundSize: '16px 16px',
+                  }}
                 >
-                  <div className="absolute -top-2.5 left-1/2 -translate-x-1/2 w-14 h-5 bg-amber-400/40 rotate-2 shadow-sm border border-amber-200/20 backdrop-blur-sm z-10"></div>
+                  {/* 귀여운 파스텔 패턴 마스킹 테이프 (와시테이프) */}
+                  <div
+                    className={`absolute -top-3 left-1/2 -translate-x-1/2 w-[74px] h-[22px] ${pt.tapeRotate} rounded-[4px] shadow-sm border border-white/50 backdrop-blur-[1px] z-20`}
+                    style={{
+                      backgroundImage: pt.tapeBg,
+                      backgroundSize: pt.tapeSize || 'auto',
+                    }}
+                  />
+
+                  {/* 귀여운 배경 장식 스티커 */}
+                  <span className={`absolute top-9 right-3.5 text-lg leading-none opacity-65 pointer-events-none select-none ${pt.doodleColor}`}>
+                    {pt.doodle}
+                  </span>
+
+                  {/* 포스트잇 오른쪽 아래 접힌 귀퉁이 */}
+                  <div
+                    className="absolute bottom-0 right-0 w-0 h-0 pointer-events-none z-10"
+                    style={{
+                      borderTop: `18px solid ${pt.foldColor}`,
+                      borderRight: '18px solid transparent',
+                      filter: 'drop-shadow(-2px -2px 2px rgba(0,0,0,0.08))',
+                      borderTopLeftRadius: '5px',
+                    }}
+                  />
                   
-                  <div className="flex justify-between items-center font-sans px-1.5 relative z-0 shrink-0">
-                    <span className="text-lg font-extrabold opacity-80 tracking-tight">{item.period}</span>
+                  <div className="flex justify-between items-center font-sans px-0.5 relative z-10 shrink-0">
+                    <span className={`text-sm font-black px-3 py-0.5 rounded-full border shadow-xs tracking-tight ${pt.badge}`}>
+                      {item.period}
+                    </span>
                     <div className="flex items-center gap-1.5">
-                      {hasDetail && <FileText size={18} className="text-amber-700 opacity-90" />}
+                      {hasDetail && <FileText size={17} className="text-amber-700 opacity-90" />}
                       {isCurrent && (
-                        <span className="flex items-center gap-1.5 bg-rose-500 text-white text-xs font-black px-2.5 py-1 rounded-full shadow">
+                        <span className="flex items-center gap-1.5 bg-gradient-to-r from-rose-500 to-pink-500 text-white text-xs font-black px-2.5 py-1 rounded-full shadow-md">
                           <span className="h-2 w-2 rounded-full bg-white animate-ping"></span>
                           수업중
                         </span>
                       )}
                     </div>
                   </div>
-                  <div className="flex-1 min-h-0 flex flex-col items-center justify-center py-1 px-1 relative z-0 overflow-hidden">
-                    <div className={`${hasMemo ? 'text-5xl mb-2' : 'text-[76px] leading-none mb-4'} opacity-95 drop-shadow-md shrink-0 transition-transform`}>
-                      {getSubjectIcon(item.subject)}
+                  <div className="flex-1 min-h-0 flex flex-col items-center justify-center py-1 px-1 relative z-10 overflow-hidden">
+                    <div className={`${hasMemo ? 'p-2 mb-1.5' : 'p-3 mb-3'} rounded-full ring-2 shadow-[inset_0_2px_6px_rgba(255,255,255,0.95),0_6px_14px_rgba(15,23,42,0.08)] flex items-center justify-center shrink-0 ${pt.halo}`}>
+                      {renderSubject3DIcon(item.subject, hasMemo)}
+                      <span style={{ display: 'none' }} className={hasMemo ? 'text-5xl leading-none' : 'text-[68px] leading-none'}>
+                        {iconInfo.emoji}
+                      </span>
                     </div>
-                    <div className={`${subjectSizeClass} font-black tracking-tight leading-tight text-center w-full px-0.5`}>
+                    <div className={`${subjectSizeClass} font-black tracking-tight leading-tight text-center w-full px-0.5 text-slate-800`}>
                       {item.subject}
                     </div>
                     {detail?.location && (
-                      <div className="mt-2.5 text-sm font-sans font-black text-emerald-950 bg-emerald-100/95 border border-emerald-400/70 px-3 py-1 rounded-xl flex items-center gap-1.5 shadow-sm shrink-0">
+                      <div className="mt-2 text-sm font-sans font-black text-emerald-950 bg-emerald-100/95 border border-emerald-400/70 px-3 py-1 rounded-xl flex items-center gap-1.5 shadow-sm shrink-0">
                         <MapPin size={15} className="text-emerald-700 shrink-0"/>
                         <span className="break-keep">{detail.location}</span>
                       </div>
                     )}
                     {detail?.memo && (
-                      <div className="mt-2 w-full animate-fade-in relative z-20 shrink-0">
-                        <div className="text-xs font-sans font-bold text-rose-950 bg-rose-50 border border-rose-300 p-2 rounded-xl leading-snug w-full break-keep shadow-sm">
+                      <div className="mt-1.5 w-full animate-fade-in relative z-20 shrink-0">
+                        <div className="text-xs font-sans font-bold text-rose-950 bg-white/90 border border-rose-300 p-2 rounded-xl leading-snug w-full break-keep shadow-sm">
                           <div className="flex items-center gap-1 mb-0.5 text-rose-600 font-black text-[11px]">
                             <Bell size={12} className="animate-pulse shrink-0" />
                             <span>공지사항</span>
@@ -7528,7 +7646,7 @@ ${joinedStrings}
                       </div>
                     )}
                   </div>
-                  <div className="text-sm text-center font-sans font-extrabold opacity-75 bg-black/[0.06] rounded-2xl py-2 mt-1 w-full relative z-0 shrink-0 tracking-wide">
+                  <div className="text-sm text-center font-sans font-extrabold text-slate-700 bg-white/80 border border-black/[0.06] rounded-full py-1.5 px-3 mt-1 w-full relative z-10 shrink-0 tracking-wide shadow-xs">
                     {item.time}
                   </div>
                 </div>
