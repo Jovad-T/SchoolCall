@@ -7470,6 +7470,7 @@ ${joinedStrings}
               <MediaSharePopupContent
                 media={currentAnnouncementMedia}
                 popupStyles={popupStyles}
+                onVideoPlayStart={() => setCurrentAnnouncementDuration(0)}
               />
             ) : parsedCall ? (
               <div className="w-full space-y-8 relative z-10 py-4">

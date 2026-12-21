@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import QRCode from 'qrcode';
 import {
   ExternalLink,
@@ -13,6 +14,7 @@ import {
   Copy,
   Check,
   Sparkles,
+  Play,
 } from 'lucide-react';
 
 export interface MediaSharePayload {
@@ -64,6 +66,128 @@ export function extractYouTubeVideoId(rawUrl?: string): string | null {
   }
   return null;
 }
+
+export function extractYouTubeStartSeconds(rawUrl?: string): number {
+  if (!rawUrl) return 0;
+  try {
+    const parsed = new URL(normalizeShareUrl(rawUrl));
+    const raw = parsed.searchParams.get('t') || parsed.searchParams.get('start') || '';
+    if (!raw) return 0;
+    if (/^\d+$/.test(raw)) return parseInt(raw, 10);
+    let total = 0;
+    const h = raw.match(/(\d+)h/i);
+    const m = raw.match(/(\d+)m/i);
+    const s = raw.match(/(\d+)s/i);
+    if (h) total += parseInt(h[1], 10) * 3600;
+    if (m) total += parseInt(m[1], 10) * 60;
+    if (s) total += parseInt(s[1], 10);
+    return total;
+  } catch {
+    return 0;
+  }
+}
+
+export function buildYouTubeEmbedUrl(rawUrl: string): string | null {
+  const videoId = extractYouTubeVideoId(rawUrl);
+  if (!videoId) return null;
+  const params = new URLSearchParams({
+    autoplay: '1',
+    rel: '0',
+    fs: '1',
+    modestbranding: '1',
+    iv_load_policy: '3',
+    playsinline: '1',
+  });
+  const startSec = extractYouTubeStartSeconds(rawUrl);
+  if (startSec > 0) params.set('start', String(startSec));
+  try {
+    const parsed = new URL(normalizeShareUrl(rawUrl));
+    const listId = parsed.searchParams.get('list');
+    if (listId) params.set('list', listId);
+  } catch {}
+  return `https://www.youtube.com/embed/${encodeURIComponent(videoId)}?${params.toString()}`;
+}
+
+export const FullscreenYouTubeOverlay: React.FC<{
+  embedUrl: string;
+  originalUrl: string;
+  title?: string;
+  onClose: () => void;
+}> = ({ embedUrl, originalUrl, title, onClose }) => {
+  const containerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (el && !document.fullscreenElement) {
+      el.requestFullscreen?.().catch(() => {});
+    }
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      if (document.fullscreenElement === el) {
+        document.exitFullscreen?.().catch(() => {});
+      }
+    };
+  }, [onClose]);
+
+  const handleCloseClick = () => {
+    if (document.fullscreenElement) {
+      document.exitFullscreen?.().catch(() => {});
+    }
+    onClose();
+  };
+
+  return createPortal(
+    <div
+      ref={containerRef}
+      className="fixed inset-0 z-[9999] bg-black flex flex-col select-none"
+      style={{ WebkitAppRegion: 'no-drag' } as any}
+    >
+      {/* 상단 우측 최소형 플로팅 컨트롤 (터치/클릭으로 언제든 닫기 또는 브라우저 전환 가능) */}
+      <div className="absolute top-4 right-4 z-20 flex items-center gap-2 opacity-80 hover:opacity-100 transition-opacity">
+        <a
+          href={originalUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          onClick={(e) => {
+            handleExternalLinkClick(e, originalUrl);
+            handleCloseClick();
+          }}
+          className="px-3.5 py-2 rounded-xl bg-black/75 hover:bg-black/95 text-slate-200 hover:text-white text-xs font-bold border border-white/20 backdrop-blur-md flex items-center gap-1.5 shadow-lg no-underline cursor-pointer"
+          title="영상이 재생되지 않을 경우 크롬/엣지 브라우저로 열기"
+        >
+          <ExternalLink size={14} />
+          <span>크롬/엣지로 열기</span>
+        </a>
+        <button
+          type="button"
+          onClick={handleCloseClick}
+          className="px-4 py-2 rounded-xl bg-rose-600/90 hover:bg-rose-500 text-white text-xs font-black border border-rose-400/50 backdrop-blur-md flex items-center gap-1.5 shadow-lg cursor-pointer"
+        >
+          <X size={16} strokeWidth={3} />
+          <span>영상 닫기</span>
+        </button>
+      </div>
+
+      <iframe
+        src={embedUrl}
+        title={title || 'YouTube Fullscreen Player'}
+        className="w-full h-full border-0 flex-1"
+        allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
+        allowFullScreen
+        referrerPolicy="strict-origin-when-cross-origin"
+      />
+    </div>,
+    document.body
+  );
+};
 
 export function getDisplayDomain(rawUrl?: string): string {
   if (!rawUrl) return '';
@@ -753,12 +877,24 @@ export const MediaSharePopupContent: React.FC<{
     icon: string;
   };
   onAfterOpenBrowser?: () => void;
-}> = ({ media, popupStyles, onAfterOpenBrowser }) => {
+  onVideoPlayStart?: () => void;
+}> = ({ media, popupStyles, onAfterOpenBrowser, onVideoPlayStart }) => {
   const [copied, setCopied] = useState(false);
+  const [isYouTubePlaying, setIsYouTubePlaying] = useState(false);
 
   const linkTarget = media.url ? normalizeShareUrl(media.url) : '';
   const youtubeId = linkTarget ? extractYouTubeVideoId(linkTarget) : null;
+  const youtubeEmbedUrl = linkTarget ? buildYouTubeEmbedUrl(linkTarget) : null;
   const qrContent = media.qrValue || linkTarget;
+
+  const handleStartFullscreenYouTube = () => {
+    if (!youtubeEmbedUrl) return;
+    if (onVideoPlayStart) onVideoPlayStart();
+    if (!document.fullscreenElement) {
+      document.documentElement.requestFullscreen?.().catch(() => {});
+    }
+    setIsYouTubePlaying(true);
+  };
 
   const handleCopy = async () => {
     const textToCopy = linkTarget || qrContent;
@@ -814,6 +950,16 @@ export const MediaSharePopupContent: React.FC<{
           </div>
 
           <div className="flex items-center justify-center gap-3 flex-wrap">
+            {youtubeEmbedUrl && (
+              <button
+                type="button"
+                onClick={handleStartFullscreenYouTube}
+                className="px-7 py-3.5 bg-gradient-to-r from-red-600 to-rose-600 hover:brightness-110 text-white font-black rounded-2xl text-lg flex items-center gap-2.5 shadow-xl active:scale-95 cursor-pointer transition-all"
+              >
+                <Play size={22} fill="currentColor" />
+                <span>유튜브 전체화면 바로 재생</span>
+              </button>
+            )}
             {linkTarget && (
               <a
                 href={linkTarget}
@@ -837,6 +983,14 @@ export const MediaSharePopupContent: React.FC<{
             </button>
           </div>
         </div>
+        {isYouTubePlaying && youtubeEmbedUrl && (
+          <FullscreenYouTubeOverlay
+            embedUrl={youtubeEmbedUrl}
+            originalUrl={linkTarget}
+            title={media.title}
+            onClose={() => setIsYouTubePlaying(false)}
+          />
+        )}
       </div>
     );
   }
@@ -866,17 +1020,15 @@ export const MediaSharePopupContent: React.FC<{
       )}
 
       <div className="w-full max-w-3xl flex flex-col md:flex-row items-center justify-center gap-6">
-        {/* 클릭 가능한 링크 카드 */}
-        <a
-          href={linkTarget}
-          target="_blank"
-          rel="noopener noreferrer"
-          onClick={(e) => handleExternalLinkClick(e, linkTarget, onAfterOpenBrowser)}
-          className="group flex-1 w-full bg-white rounded-3xl border-[3px] p-4 shadow-xl hover:shadow-2xl hover:scale-[1.01] active:scale-[0.99] transition-all cursor-pointer text-left flex flex-col gap-3 no-underline"
-          style={{ borderColor: `${popupStyles.hex}45` }}
-          title="클릭하면 전자칠판의 크롬/엣지 브라우저에서 바로 실행됩니다"
-        >
-          {youtubeId ? (
+        {/* 클릭 가능한 링크 카드 (유튜브는 클릭 즉시 전체화면 재생!) */}
+        {youtubeEmbedUrl ? (
+          <button
+            type="button"
+            onClick={handleStartFullscreenYouTube}
+            className="group flex-1 w-full bg-white rounded-3xl border-[3px] p-4 shadow-xl hover:shadow-2xl hover:scale-[1.01] active:scale-[0.99] transition-all cursor-pointer text-left flex flex-col gap-3"
+            style={{ borderColor: `${popupStyles.hex}45` }}
+            title="클릭하면 즉시 전체화면으로 유튜브 영상이 재생됩니다"
+          >
             <div className="relative w-full aspect-video rounded-2xl overflow-hidden bg-slate-900">
               <img
                 src={`https://img.youtube.com/vi/${youtubeId}/hqdefault.jpg`}
@@ -884,16 +1036,35 @@ export const MediaSharePopupContent: React.FC<{
                 className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
               />
               <div className="absolute inset-0 bg-black/30 group-hover:bg-black/15 transition-colors flex items-center justify-center">
-                <div className="w-20 h-14 rounded-2xl bg-red-600/95 text-white flex items-center justify-center shadow-2xl group-hover:scale-110 transition-transform">
-                  <Youtube size={36} />
+                <div className="w-24 h-16 rounded-2xl bg-red-600/95 text-white flex items-center justify-center shadow-2xl group-hover:scale-110 transition-transform">
+                  <Play size={36} fill="currentColor" />
                 </div>
               </div>
-              <div className="absolute bottom-3 right-3 px-3 py-1 rounded-full bg-black/75 text-white text-xs font-black flex items-center gap-1.5">
-                <Sparkles size={13} className="text-amber-300" />
-                클릭하여 브라우저로 재생
+              <div className="absolute bottom-3 right-3 px-3.5 py-1.5 rounded-full bg-red-600/95 text-white text-xs font-black flex items-center gap-1.5 shadow-lg">
+                <Sparkles size={13} className="text-amber-200" />
+                클릭 시 즉시 전체화면 재생
               </div>
             </div>
-          ) : (
+
+            <div className="flex items-center justify-between gap-2 px-1">
+              <span className="text-sm font-mono font-bold text-slate-600 truncate flex-1">
+                {linkTarget}
+              </span>
+              <span className="text-xs font-black text-red-600 shrink-0 flex items-center gap-1">
+                전체화면 재생 <Play size={13} fill="currentColor" />
+              </span>
+            </div>
+          </button>
+        ) : (
+          <a
+            href={linkTarget}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={(e) => handleExternalLinkClick(e, linkTarget, onAfterOpenBrowser)}
+            className="group flex-1 w-full bg-white rounded-3xl border-[3px] p-4 shadow-xl hover:shadow-2xl hover:scale-[1.01] active:scale-[0.99] transition-all cursor-pointer text-left flex flex-col gap-3 no-underline"
+            style={{ borderColor: `${popupStyles.hex}45` }}
+            title="클릭하면 전자칠판의 크롬/엣지 브라우저에서 바로 실행됩니다"
+          >
             <div className="w-full py-10 px-6 rounded-2xl bg-slate-100 border border-slate-200 flex flex-col items-center justify-center gap-3 text-center">
               <div
                 className="w-16 h-16 rounded-2xl flex items-center justify-center text-white shadow-lg"
@@ -904,17 +1075,17 @@ export const MediaSharePopupContent: React.FC<{
               <div className="text-xl font-black text-slate-800">{getDisplayDomain(linkTarget)}</div>
               <div className="text-xs font-bold text-slate-500">터치하거나 클릭하면 크롬/엣지에서 열립니다</div>
             </div>
-          )}
 
-          <div className="flex items-center justify-between gap-2 px-1">
-            <span className="text-sm font-mono font-bold text-slate-600 truncate flex-1">
-              {linkTarget}
-            </span>
-            <span className="text-xs font-black text-blue-600 shrink-0 flex items-center gap-1">
-              바로 열기 <ExternalLink size={14} />
-            </span>
-          </div>
-        </a>
+            <div className="flex items-center justify-between gap-2 px-1">
+              <span className="text-sm font-mono font-bold text-slate-600 truncate flex-1">
+                {linkTarget}
+              </span>
+              <span className="text-xs font-black text-blue-600 shrink-0 flex items-center gap-1">
+                바로 열기 <ExternalLink size={14} />
+              </span>
+            </div>
+          </a>
+        )}
 
         {/* 함께 표시하는 QR 코드 */}
         {media.includeQr && qrContent && (
@@ -928,18 +1099,42 @@ export const MediaSharePopupContent: React.FC<{
         )}
       </div>
 
-      {/* 초대형 브라우저 실행 버튼 */}
+      {/* 초대형 실행 버튼 */}
       <div className="flex items-center justify-center gap-3 flex-wrap w-full">
-        <a
-          href={linkTarget}
-          target="_blank"
-          rel="noopener noreferrer"
-          onClick={(e) => handleExternalLinkClick(e, linkTarget, onAfterOpenBrowser)}
-          className="px-10 py-5 bg-gradient-to-r from-red-600 via-rose-600 to-orange-500 hover:brightness-110 text-white font-black rounded-2xl text-2xl flex items-center gap-3 shadow-2xl active:scale-95 cursor-pointer transition-all no-underline"
-        >
-          <ExternalLink size={28} strokeWidth={2.75} />
-          <span>크롬 / 엣지 브라우저로 바로 실행</span>
-        </a>
+        {youtubeEmbedUrl ? (
+          <>
+            <button
+              type="button"
+              onClick={handleStartFullscreenYouTube}
+              className="px-10 py-5 bg-gradient-to-r from-red-600 via-rose-600 to-orange-500 hover:brightness-110 text-white font-black rounded-2xl text-2xl flex items-center gap-3 shadow-2xl active:scale-95 cursor-pointer transition-all"
+            >
+              <Play size={28} fill="currentColor" />
+              <span>유튜브 전체화면 바로 재생</span>
+            </button>
+            <a
+              href={linkTarget}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={(e) => handleExternalLinkClick(e, linkTarget, onAfterOpenBrowser)}
+              className="px-6 py-5 bg-slate-900/15 hover:bg-slate-900/25 font-bold rounded-2xl text-base flex items-center gap-2 cursor-pointer transition-colors no-underline"
+              style={{ color: popupStyles.textMain }}
+            >
+              <ExternalLink size={20} />
+              <span>크롬/엣지로 열기</span>
+            </a>
+          </>
+        ) : (
+          <a
+            href={linkTarget}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={(e) => handleExternalLinkClick(e, linkTarget, onAfterOpenBrowser)}
+            className="px-10 py-5 bg-gradient-to-r from-blue-600 via-indigo-600 to-violet-600 hover:brightness-110 text-white font-black rounded-2xl text-2xl flex items-center gap-3 shadow-2xl active:scale-95 cursor-pointer transition-all no-underline"
+          >
+            <ExternalLink size={28} strokeWidth={2.75} />
+            <span>크롬 / 엣지 브라우저로 바로 실행</span>
+          </a>
+        )}
         <button
           type="button"
           onClick={handleCopy}
@@ -950,6 +1145,15 @@ export const MediaSharePopupContent: React.FC<{
           <span>{copied ? '복사됨!' : '링크 복사'}</span>
         </button>
       </div>
+
+      {isYouTubePlaying && youtubeEmbedUrl && (
+        <FullscreenYouTubeOverlay
+          embedUrl={youtubeEmbedUrl}
+          originalUrl={linkTarget}
+          title={media.title}
+          onClose={() => setIsYouTubePlaying(false)}
+        />
+      )}
     </div>
   );
 };
