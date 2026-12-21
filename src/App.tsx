@@ -34,7 +34,7 @@ try {
 }
 
 export const APP_VERSION = 'v1.3.10';
-export const WEB_BUILD_ID = '20261221-12';
+export const WEB_BUILD_ID = '20261221-13';
 
 const AutoFitMealList: React.FC<{
   mealData: any;
@@ -1711,8 +1711,8 @@ export default function App() {
     const isBreak = prog.type === 'break';
     const isBefore = prog.type === 'before';
 
-    let badgeBg = 'bg-slate-800/90 text-slate-300 border-slate-700 shadow-sm';
-    let barColor = 'bg-slate-600';
+    let badgeBg = 'schedule-status-idle bg-slate-800/90 text-slate-300 border-slate-700 shadow-sm';
+    let barColor = 'schedule-progress-fill-idle bg-slate-600';
     let icon = '⚪';
     let statusText = prog.text;
     let glowShadow = '';
@@ -1728,13 +1728,13 @@ export default function App() {
       glowShadow = 'shadow-[0_0_12px_rgba(16,185,129,0.5)]';
       icon = '🟢';
     } else {
-      badgeBg = 'bg-slate-800/90 text-slate-400 border-slate-700';
-      barColor = 'bg-slate-600';
+      badgeBg = 'schedule-status-idle bg-slate-800/90 text-slate-400 border-slate-700';
+      barColor = 'schedule-progress-fill-idle bg-slate-600';
       icon = '⚪';
     }
 
     return (
-      <div className="w-full px-6 py-2 bg-[#0d1511]/90 border-b border-white/10 flex flex-col gap-1.5 shrink-0 shadow-lg backdrop-blur-sm" style={{ WebkitAppRegion: 'no-drag' } as any}>
+      <div className="schedule-progress-bar w-full px-6 py-2 bg-[#0d1511]/90 border-b border-white/10 flex flex-col gap-1.5 shrink-0 shadow-lg backdrop-blur-sm" style={{ WebkitAppRegion: 'no-drag' } as any}>
         <div className="flex items-center justify-between flex-wrap gap-2">
           {/* 좌측: 현재 상태 배지 및 다음 교시 안내 */}
           <div className="flex items-center gap-3">
@@ -1775,7 +1775,7 @@ export default function App() {
         <div className="flex items-center gap-3 w-full mt-0.5">
           <span className="text-[11px] font-mono font-bold text-slate-400 min-w-[50px] text-right shrink-0">{prog.startTime}</span>
           
-          <div className="flex-1 relative h-4 bg-black/60 rounded-full overflow-visible p-0.5 border border-white/15 shadow-inner">
+          <div className="schedule-progress-track flex-1 relative h-4 bg-black/60 rounded-full overflow-visible p-0.5 border border-white/15 shadow-inner">
             {/* 0% ~ 100% 동적 색상 진행 바 */}
             <div 
               className={`h-full rounded-full transition-all duration-300 ${barColor} ${glowShadow}`}
@@ -1784,13 +1784,13 @@ export default function App() {
 
             {/* 현재 시각 실시간 포인터 마커 */}
             <div 
-              className="absolute -top-1 bottom--1 w-4 h-6 bg-white rounded-full shadow-[0_0_10px_rgba(255,255,255,0.8)] border-2 border-slate-900 transition-all duration-300 transform -translate-x-1/2 flex items-center justify-center cursor-pointer group z-10"
+              className="schedule-progress-thumb absolute -top-1 bottom--1 w-4 h-6 bg-white rounded-full shadow-[0_0_10px_rgba(255,255,255,0.8)] border-2 border-slate-900 transition-all duration-300 transform -translate-x-1/2 flex items-center justify-center cursor-pointer group z-10"
               style={{ left: `${Math.max(2, Math.min(98, prog.percent))}%` }}
               title={`현재 시각 진행률: ${prog.percent.toFixed(1)}%`}
             >
               <div className="w-1.5 h-1.5 bg-slate-900 rounded-full"></div>
-              {/* 포인터 위 퍼센트 배지 */}
-              <div className="absolute -top-7 left-1/2 -translate-x-1/2 bg-black/90 text-[10px] font-mono font-black text-amber-300 px-1.5 py-0.5 rounded border border-white/20 whitespace-nowrap shadow opacity-90 group-hover:opacity-100 pointer-events-none">
+              {/* 포인터 위 퍼센트 배지 (마우스 오버 시 표시하여 상단 진행률 배지와 겹침 방지) */}
+              <div className="schedule-progress-tooltip absolute -top-7 left-1/2 -translate-x-1/2 bg-black/90 text-[10px] font-mono font-black text-amber-300 px-1.5 py-0.5 rounded border border-white/20 whitespace-nowrap shadow opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none">
                 {prog.percent.toFixed(0)}%
               </div>
             </div>
