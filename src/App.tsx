@@ -6,6 +6,7 @@ import { Bell, Clock, Settings, X, Calendar, Utensils, BookOpen, Volume2, Shield
 import { MediaSharePayload, MediaSharePanel, MediaSharePopupContent, LocalMediaPreviewModal, ScheduledBroadcastItem } from './components/MediaShareTools';
 import { bootstrapSchoolFirebase } from './lib/schoolFirebase';
 import { SchoolFirebaseSetupPanel, SchoolFirebaseSetupModal } from './components/SchoolFirebaseSetup';
+import { HomeOtherSchoolGuideCard, OtherSchoolGuideModal } from './components/OtherSchoolGuideModal';
 
 // 🔥 Firebase 실시간 통신 모듈 불러오기 (기본 서버 또는 학교별 커스텀 Firebase 자동 연결)
 import { initializeApp } from 'firebase/app';
@@ -29,7 +30,7 @@ try {
 }
 
 export const APP_VERSION = 'v1.3.10';
-export const WEB_BUILD_ID = '20261221-14';
+export const WEB_BUILD_ID = '20261221-15';
 
 const AutoFitMealList: React.FC<{
   mealData: any;
@@ -367,6 +368,10 @@ export default function App() {
   const mountTimeRef = useRef<number>(Date.now());
   const [reloadSentToast, setReloadSentToast] = useState(false);
   const [showFirebaseSetupModal, setShowFirebaseSetupModal] = useState(false);
+  const [otherSchoolGuideState, setOtherSchoolGuideState] = useState<{ isOpen: boolean; stepIdx: number }>({
+    isOpen: false,
+    stepIdx: 0,
+  });
   const [firebaseNoticeToast, setFirebaseNoticeToast] = useState<string>(() => {
     if (schoolFirebaseBoot.justAppliedFromUrl && schoolFirebaseBoot.customProfile) {
       const label = schoolFirebaseBoot.customProfile.schoolLabel || schoolFirebaseBoot.customProfile.config.projectId;
@@ -4689,7 +4694,7 @@ ${joinedStrings}
   if (viewMode === 'select') {
     return (
       <div 
-        className="h-screen w-full bg-[#162d22] text-white flex flex-col items-center justify-center p-6 select-none overflow-y-auto relative"
+        className="h-screen w-full bg-[#162d22] text-white flex flex-col items-center justify-start p-6 select-none overflow-y-auto relative"
         style={{ WebkitAppRegion: 'drag' } as any}
       >
         <button 
@@ -4701,7 +4706,7 @@ ${joinedStrings}
           <X size={24} />
         </button>
 
-        <div className="max-w-4xl w-full text-center space-y-12 my-auto pt-16 relative z-10" style={{ WebkitAppRegion: 'no-drag' } as any}>
+        <div className="max-w-4xl w-full text-center space-y-8 my-auto pt-8 pb-12 relative z-10" style={{ WebkitAppRegion: 'no-drag' } as any}>
           <div className="space-y-4">
             <div className="inline-flex items-center flex-wrap justify-center gap-1.5 px-5 py-2 rounded-full bg-emerald-900/80 text-emerald-300 text-xs font-bold border border-emerald-600/60 shadow-md">
               <span>{schoolConfig.schoolName}</span>
@@ -4829,7 +4834,7 @@ ${joinedStrings}
               </button>
             </div>
           </div>
-          <div className="flex items-center justify-center gap-3 pt-6 border-t border-emerald-900/40">
+          <div className="flex items-center justify-center gap-3 pt-4 border-t border-emerald-900/40">
             <input 
               type="checkbox" 
               id="remember" 
@@ -4840,6 +4845,16 @@ ${joinedStrings}
             <label htmlFor="remember" className="text-sm font-bold text-emerald-300 cursor-pointer select-none">
               다음부터 이 기기에서는 선택한 모드로 바로 시작하기 (전자칠판/스마트폰 고정용)
             </label>
+          </div>
+
+          {/* 🏫 타 학교 무료 도입 · 그림 설치 가이드 카드 */}
+          <div className="pt-2">
+            <HomeOtherSchoolGuideCard
+              isCustomSchool={schoolFirebaseBoot.isCustom}
+              customProjectId={schoolFirebaseBoot.customProfile?.config.projectId}
+              onOpenGuide={(stepIdx = 0) => setOtherSchoolGuideState({ isOpen: true, stepIdx })}
+              onOpenServerSetup={() => setShowFirebaseSetupModal(true)}
+            />
           </div>
         </div>
 
@@ -4879,6 +4894,13 @@ ${joinedStrings}
           onClose={() => setShowFirebaseSetupModal(false)}
           currentProfile={schoolFirebaseBoot.customProfile}
           currentSchoolName={schoolConfig.schoolName}
+        />
+
+        <OtherSchoolGuideModal
+          isOpen={otherSchoolGuideState.isOpen}
+          initialStep={otherSchoolGuideState.stepIdx}
+          onClose={() => setOtherSchoolGuideState((prev) => ({ ...prev, isOpen: false }))}
+          onOpenServerSetup={() => setShowFirebaseSetupModal(true)}
         />
 
         {firebaseNoticeToast && (
