@@ -15,7 +15,15 @@ import {
   Check,
   Sparkles,
   Play,
+  ListVideo,
+  ArrowRight,
 } from 'lucide-react';
+
+export interface QueuedQrPayload {
+  qrValue: string;
+  url?: string;
+  title?: string;
+}
 
 export interface MediaSharePayload {
   type: 'link' | 'qr';
@@ -23,6 +31,7 @@ export interface MediaSharePayload {
   qrValue?: string;
   title?: string;
   includeQr?: boolean;
+  followUpQr?: QueuedQrPayload;
 }
 
 export function normalizeShareUrl(raw: string): string {
@@ -117,18 +126,36 @@ export const FullscreenYouTubeOverlay: React.FC<{
   embedUrl: string;
   originalUrl: string;
   title?: string;
-  onClose: () => void;
-}> = ({ embedUrl, originalUrl, title, onClose }) => {
+  hasFollowUpQr?: boolean;
+  onCloseToMain: () => void;
+  onVideoEnded: () => void;
+  onJumpToQr?: () => void;
+}> = ({
+  embedUrl,
+  originalUrl,
+  title,
+  hasFollowUpQr,
+  onCloseToMain,
+  onVideoEnded,
+  onJumpToQr,
+}) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const iframeRef = useRef<HTMLIFrameElement>(null);
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
+  const onCloseToMainRef = useRef(onCloseToMain);
+  onCloseToMainRef.current = onCloseToMain;
+  const onVideoEndedRef = useRef(onVideoEnded);
+  onVideoEndedRef.current = onVideoEnded;
+  const onJumpToQrRef = useRef(onJumpToQr);
+  onJumpToQrRef.current = onJumpToQr;
+  const hasEndedRef = useRef(false);
+  const captionsDisabledOnPlayRef = useRef(false);
 
-  const sendDisableCaptions = () => {
+  const sendPlayerHandshakeAndDisableCaptions = () => {
     const win = iframeRef.current?.contentWindow;
     if (!win) return;
     const cmds = [
       { event: 'listening', id: 1, channel: 'widget' },
+      { event: 'command', func: 'addEventListener', args: ['onStateChange'] },
       { event: 'command', func: 'unloadModule', args: ['captions'] },
       { event: 'command', func: 'unloadModule', args: ['cc'] },
       { event: 'command', func: 'setOption', args: ['captions', 'track', {}] },
@@ -149,21 +176,67 @@ export const FullscreenYouTubeOverlay: React.FC<{
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        onCloseRef.current();
+        if (document.fullscreenElement) {
+          document.exitFullscreen?.().catch(() => {});
+        }
+        onCloseToMainRef.current();
       }
     };
-    window.addEventListener('keydown', handleKeyDown);
 
-    // 플레이어 초기화 타이밍에 맞춰 자막(CC) 모듈을 자동 해제
-    const t1 = setTimeout(sendDisableCaptions, 500);
-    const t2 = setTimeout(sendDisableCaptions, 1300);
-    const t3 = setTimeout(sendDisableCaptions, 2600);
+    const handleMessage = (event: MessageEvent) => {
+      if (
+        event.origin !== 'https://www.youtube.com' &&
+        event.origin !== 'https://www.youtube-nocookie.com'
+      ) {
+        return;
+      }
+      let data: any = event.data;
+      if (typeof data === 'string') {
+        try {
+          data = JSON.parse(data);
+        } catch {
+          return;
+        }
+      }
+      if (!data || typeof data !== 'object') return;
+
+      const state =
+        data.event === 'onStateChange'
+          ? data.info
+          : data.event === 'infoDelivery' && data.info && typeof data.info.playerState === 'number'
+          ? data.info.playerState
+          : null;
+
+      // 재생 시작(1) 시 자막 모듈 한 번 더 확실하게 해제
+      if (state === 1 && !captionsDisabledOnPlayRef.current) {
+        captionsDisabledOnPlayRef.current = true;
+        sendPlayerHandshakeAndDisableCaptions();
+      }
+
+      // 영상 종료(0 = ENDED) 감지 -> 예약된 QR 자동 띄우기 또는 메인 복귀
+      if (state === 0 && !hasEndedRef.current) {
+        hasEndedRef.current = true;
+        if (document.fullscreenElement) {
+          document.exitFullscreen?.().catch(() => {});
+        }
+        onVideoEndedRef.current();
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('message', handleMessage);
+
+    // 플레이어 초기화 타이밍에 맞춰 이벤트 구독 및 자막(CC) 모듈 자동 해제
+    const t1 = setTimeout(sendPlayerHandshakeAndDisableCaptions, 500);
+    const t2 = setTimeout(sendPlayerHandshakeAndDisableCaptions, 1300);
+    const t3 = setTimeout(sendPlayerHandshakeAndDisableCaptions, 2600);
 
     return () => {
       clearTimeout(t1);
       clearTimeout(t2);
       clearTimeout(t3);
       window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('message', handleMessage);
       if (document.fullscreenElement === el) {
         document.exitFullscreen?.().catch(() => {});
       }
@@ -174,7 +247,14 @@ export const FullscreenYouTubeOverlay: React.FC<{
     if (document.fullscreenElement) {
       document.exitFullscreen?.().catch(() => {});
     }
-    onClose();
+    onCloseToMainRef.current();
+  };
+
+  const handleJumpQrClick = () => {
+    if (document.fullscreenElement) {
+      document.exitFullscreen?.().catch(() => {});
+    }
+    if (onJumpToQrRef.current) onJumpToQrRef.current();
   };
 
   return createPortal(
@@ -183,8 +263,19 @@ export const FullscreenYouTubeOverlay: React.FC<{
       className="fixed inset-0 z-[9999] bg-black flex flex-col select-none"
       style={{ WebkitAppRegion: 'no-drag' } as any}
     >
-      {/* 상단 우측 최소형 플로팅 컨트롤 (터치/클릭으로 언제든 닫기 또는 브라우저 전환 가능) */}
-      <div className="absolute top-4 right-4 z-20 flex items-center gap-2 opacity-80 hover:opacity-100 transition-opacity">
+      {/* 상단 중앙 최소형 플로팅 컨트롤 (유튜브 우측 상단/하단 버튼과 겹치지 않음) */}
+      <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 opacity-70 hover:opacity-100 transition-opacity">
+        {hasFollowUpQr && onJumpToQr && (
+          <button
+            type="button"
+            onClick={handleJumpQrClick}
+            className="px-3.5 py-2 rounded-xl bg-purple-600/90 hover:bg-purple-500 text-white text-xs font-black border border-purple-300/50 backdrop-blur-md flex items-center gap-1.5 shadow-lg cursor-pointer"
+            title="영상을 건너뛰고 예약된 QR 코드를 바로 띄웁니다"
+          >
+            <QrCode size={15} />
+            <span>예약 QR 바로 띄우기</span>
+          </button>
+        )}
         <a
           href={originalUrl}
           target="_blank"
@@ -205,14 +296,14 @@ export const FullscreenYouTubeOverlay: React.FC<{
           className="px-4 py-2 rounded-xl bg-rose-600/90 hover:bg-rose-500 text-white text-xs font-black border border-rose-400/50 backdrop-blur-md flex items-center gap-1.5 shadow-lg cursor-pointer"
         >
           <X size={16} strokeWidth={3} />
-          <span>영상 닫기</span>
+          <span>영상 닫기 (메인으로)</span>
         </button>
       </div>
 
       <iframe
         ref={iframeRef}
         src={embedUrl}
-        onLoad={sendDisableCaptions}
+        onLoad={sendPlayerHandshakeAndDisableCaptions}
         title={title || 'YouTube Fullscreen Player'}
         className="w-full h-full border-0 flex-1"
         allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
@@ -343,7 +434,7 @@ export const QrCodeImage: React.FC<{
 
 export interface MediaSharePanelProps {
   mode: 'classroom' | 'remote';
-  initialTab?: 'link' | 'qr';
+  initialTab?: 'link' | 'qr' | 'queue';
   currentGrade: number;
   currentClass: number;
   schoolLevel: 'elementary' | 'middle' | 'high';
@@ -369,13 +460,19 @@ export const MediaSharePanel: React.FC<MediaSharePanelProps> = ({
   onPreviewLocal,
   onClose,
 }) => {
-  const [activeTab, setActiveTab] = useState<'link' | 'qr'>(initialTab);
+  const [activeTab, setActiveTab] = useState<'link' | 'qr' | 'queue'>(initialTab);
   const [linkUrl, setLinkUrl] = useState('');
   const [linkTitle, setLinkTitle] = useState('');
   const [linkIncludeQr, setLinkIncludeQr] = useState(true);
 
   const [qrValue, setQrValue] = useState('');
   const [qrTitle, setQrTitle] = useState('');
+
+  // Queue 모드 상태: 1단계 유튜브 영상 -> 종료 후 2단계 QR 코드 자동 띄우기
+  const [queueVideoUrl, setQueueVideoUrl] = useState('');
+  const [queueVideoTitle, setQueueVideoTitle] = useState('');
+  const [queueQrValue, setQueueQrValue] = useState('');
+  const [queueQrTitle, setQueueQrTitle] = useState('');
 
   const [duration, setDuration] = useState<number>(0); // 0 = 직접 닫을 때까지 유지
   const [forcePopup, setForcePopup] = useState<boolean>(true);
@@ -396,6 +493,13 @@ export const MediaSharePanel: React.FC<MediaSharePanelProps> = ({
 
   const trimmedQr = qrValue.trim();
   const isQrUrl = isValidHttpUrl(trimmedQr);
+
+  const normalizedQueueVideo = normalizeShareUrl(queueVideoUrl);
+  const queueYoutubeId = isValidHttpUrl(queueVideoUrl)
+    ? extractYouTubeVideoId(normalizedQueueVideo)
+    : null;
+  const trimmedQueueQr = queueQrValue.trim();
+  const isQueueQrUrl = isValidHttpUrl(trimmedQueueQr);
 
   const handleSubmitLink = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
@@ -466,6 +570,42 @@ export const MediaSharePanel: React.FC<MediaSharePanelProps> = ({
     if (onClose) onClose();
   };
 
+  const handleSubmitQueue = (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (!queueYoutubeId) {
+      setStatusMsg('1단계에 유효한 유튜브 영상 링크(youtube.com / youtu.be)를 입력해 주세요.');
+      return;
+    }
+    if (!trimmedQueueQr) {
+      setStatusMsg('2단계에 영상 종료 후 띄울 QR 코드 링크(또는 내용)를 입력해 주세요.');
+      return;
+    }
+    setStatusMsg('');
+    const queueQrUrl = isQueueQrUrl ? normalizeShareUrl(trimmedQueueQr) : '';
+    const media: MediaSharePayload = {
+      type: 'link',
+      url: normalizedQueueVideo,
+      title: queueVideoTitle.trim() || '유튜브 영상 시청 후 QR 참여',
+      includeQr: false,
+      followUpQr: {
+        qrValue: queueQrUrl || trimmedQueueQr,
+        title: queueQrTitle.trim() || '영상 시청 완료! QR 코드를 스캔해 참여해 주세요',
+        ...(queueQrUrl ? { url: queueQrUrl } : {}),
+      },
+    };
+
+    onSendMedia({
+      media,
+      duration,
+      forcePopup,
+      isGlobal,
+      targetGrades: isGlobal ? targetGrades : [],
+      color: 'rose',
+    });
+
+    if (onClose) onClose();
+  };
+
   const targetClassLabel = isGlobal
     ? targetGrades.length > 0
       ? `${targetGrades.map((g) => `${g}학년`).join(', ')} 전체 교실`
@@ -474,22 +614,22 @@ export const MediaSharePanel: React.FC<MediaSharePanelProps> = ({
 
   return (
     <div className="space-y-4">
-      {/* 탭 전환 */}
-      <div className="grid grid-cols-2 gap-2 bg-[#111] p-1.5 rounded-2xl border border-white/10">
+      {/* 3탭 전환: 링크 / QR / 영상→QR 연속(Queue) */}
+      <div className="grid grid-cols-3 gap-1.5 bg-[#111] p-1.5 rounded-2xl border border-white/10">
         <button
           type="button"
           onClick={() => {
             setActiveTab('link');
             setStatusMsg('');
           }}
-          className={`py-2.5 px-3 rounded-xl text-xs sm:text-sm font-black flex items-center justify-center gap-2 transition-all cursor-pointer ${
+          className={`py-2.5 px-2 rounded-xl text-[11px] sm:text-xs font-black flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
             activeTab === 'link'
               ? 'bg-gradient-to-r from-rose-600 to-red-600 text-white shadow-lg'
               : 'text-slate-400 hover:text-white hover:bg-white/5'
           }`}
         >
-          <Youtube size={16} />
-          <span>유튜브 · 링크 전송</span>
+          <Youtube size={15} className="shrink-0" />
+          <span className="truncate">유튜브·링크</span>
         </button>
         <button
           type="button"
@@ -497,18 +637,209 @@ export const MediaSharePanel: React.FC<MediaSharePanelProps> = ({
             setActiveTab('qr');
             setStatusMsg('');
           }}
-          className={`py-2.5 px-3 rounded-xl text-xs sm:text-sm font-black flex items-center justify-center gap-2 transition-all cursor-pointer ${
+          className={`py-2.5 px-2 rounded-xl text-[11px] sm:text-xs font-black flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
             activeTab === 'qr'
               ? 'bg-gradient-to-r from-purple-600 to-indigo-600 text-white shadow-lg'
               : 'text-slate-400 hover:text-white hover:bg-white/5'
           }`}
         >
-          <QrCode size={16} />
-          <span>QR 코드 화면 전송</span>
+          <QrCode size={15} className="shrink-0" />
+          <span className="truncate">QR 화면 전송</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setActiveTab('queue');
+            setStatusMsg('');
+          }}
+          className={`py-2.5 px-2 rounded-xl text-[11px] sm:text-xs font-black flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+            activeTab === 'queue'
+              ? 'bg-gradient-to-r from-amber-500 via-orange-500 to-purple-600 text-white shadow-lg'
+              : 'text-slate-400 hover:text-white hover:bg-white/5'
+          }`}
+        >
+          <ListVideo size={15} className="shrink-0" />
+          <span className="truncate">영상→QR (Queue)</span>
         </button>
       </div>
 
-      {activeTab === 'link' ? (
+      {activeTab === 'queue' ? (
+        <form onSubmit={handleSubmitQueue} className="space-y-4">
+          <div className="bg-gradient-to-r from-amber-950/40 via-rose-950/30 to-purple-950/40 border border-amber-500/30 rounded-2xl p-3 text-xs text-amber-200 font-bold flex items-center gap-2">
+            <ListVideo size={16} className="text-amber-400 shrink-0" />
+            <span>
+              유튜브 영상 10초 뒤 전체화면 재생 <ArrowRight size={12} className="inline mx-0.5" /> 영상 종료 즉시 예약된 QR 코드 자동 전환!
+            </span>
+          </div>
+
+          {/* STEP 1: 유튜브 영상 */}
+          <div className="bg-[#111] border border-rose-500/30 rounded-2xl p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-black text-rose-300 flex items-center gap-1.5">
+                <span className="px-2 py-0.5 rounded-full bg-rose-600 text-white text-[10px]">STEP 1</span>
+                먼저 재생할 유튜브 영상
+              </span>
+              {queueYoutubeId && (
+                <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-emerald-600/30 text-emerald-300 border border-emerald-500/40">
+                  유튜브 감지됨 ✓
+                </span>
+              )}
+            </div>
+            <input
+              type="text"
+              value={queueVideoUrl}
+              onChange={(e) => {
+                setQueueVideoUrl(e.target.value);
+                if (statusMsg) setStatusMsg('');
+              }}
+              placeholder="유튜브 영상 링크 붙여넣기 (예: https://youtu.be/...)"
+              className="w-full bg-[#1a1a1a] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm font-bold text-white outline-none focus:border-rose-400"
+            />
+            <div className="flex items-center gap-3">
+              {queueYoutubeId && (
+                <img
+                  src={`https://img.youtube.com/vi/${queueYoutubeId}/hqdefault.jpg`}
+                  alt="Queue YouTube thumbnail"
+                  className="w-24 h-14 object-cover rounded-xl border border-rose-500/40 shrink-0"
+                />
+              )}
+              <input
+                type="text"
+                value={queueVideoTitle}
+                onChange={(e) => setQueueVideoTitle(e.target.value)}
+                placeholder="영상 제목 / 안내 (선택, 예: 디지털 윤리 교육 영상)"
+                className="flex-1 bg-[#1a1a1a] border border-white/15 rounded-xl px-3.5 py-2.5 text-xs font-bold text-white outline-none focus:border-rose-400"
+              />
+            </div>
+          </div>
+
+          {/* STEP 2: 영상 종료 후 자동 표시할 QR */}
+          <div className="bg-[#111] border border-purple-500/30 rounded-2xl p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-black text-purple-300 flex items-center gap-1.5">
+                <span className="px-2 py-0.5 rounded-full bg-purple-600 text-white text-[10px]">STEP 2</span>
+                영상 종료 직후 자동 띄울 QR 코드
+              </span>
+              {trimmedQueueQr && (
+                <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-purple-600/30 text-purple-200 border border-purple-400/40">
+                  QR 준비됨 ✓
+                </span>
+              )}
+            </div>
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+              <div className="flex-1 space-y-2">
+                <input
+                  type="text"
+                  value={queueQrValue}
+                  onChange={(e) => {
+                    setQueueQrValue(e.target.value);
+                    if (statusMsg) setStatusMsg('');
+                  }}
+                  placeholder="QR 링크/내용 (예: 구글 설문지, 패들렛, 카훗 주소)"
+                  className="w-full bg-[#1a1a1a] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm font-bold text-white outline-none focus:border-purple-400"
+                />
+                <input
+                  type="text"
+                  value={queueQrTitle}
+                  onChange={(e) => setQueueQrTitle(e.target.value)}
+                  placeholder="QR 상단 안내 문구 (선택, 예: 영상 시청 후 설문에 참여하세요!)"
+                  className="w-full bg-[#1a1a1a] border border-white/15 rounded-xl px-3.5 py-2.5 text-xs font-bold text-white outline-none focus:border-purple-400"
+                />
+              </div>
+              {trimmedQueueQr && (
+                <div className="shrink-0 flex justify-center">
+                  <QrCodeImage
+                    value={isQueueQrUrl ? normalizeShareUrl(trimmedQueueQr) : trimmedQueueQr}
+                    size={96}
+                    className="!p-1.5 !rounded-xl"
+                  />
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* 공통 전송 옵션 */}
+          <div className="space-y-2.5 pt-1 border-t border-white/10">
+            <div className="flex items-center justify-between flex-wrap gap-2">
+              <label className="flex items-center gap-1.5 cursor-pointer text-amber-400 bg-amber-950/40 px-2.5 py-1.5 rounded-xl border border-amber-500/30">
+                <input
+                  type="checkbox"
+                  checked={forcePopup}
+                  onChange={(e) => setForcePopup(e.target.checked)}
+                  className="w-3.5 h-3.5 accent-amber-500 cursor-pointer"
+                />
+                <span className="text-[11px] font-bold">⚡ 수업 중에도 즉시 띄우기</span>
+              </label>
+
+              <label className="flex items-center gap-1.5 cursor-pointer text-emerald-400 bg-emerald-950/40 px-2.5 py-1.5 rounded-xl border border-emerald-500/30">
+                <input
+                  type="checkbox"
+                  checked={isGlobal}
+                  onChange={(e) => setIsGlobal(e.target.checked)}
+                  className="w-3.5 h-3.5 accent-emerald-500 cursor-pointer"
+                />
+                <span className="text-[11px] font-bold">전체 교실로 전송</span>
+              </label>
+            </div>
+
+            {isGlobal && (
+              <div className="flex items-center justify-end gap-1 flex-wrap">
+                <span className="text-[11px] font-bold text-slate-400 mr-1">대상 학년:</span>
+                <button
+                  type="button"
+                  onClick={() => setTargetGrades([])}
+                  className={`px-2.5 py-1 rounded-md border text-[11px] font-bold cursor-pointer ${
+                    targetGrades.length === 0
+                      ? 'bg-indigo-600 text-white border-indigo-400'
+                      : 'bg-[#1a1a1a] text-slate-400 border-white/10'
+                  }`}
+                >
+                  전체
+                </button>
+                {gradeArray.map((grade) => {
+                  const selected = targetGrades.includes(grade);
+                  return (
+                    <button
+                      key={grade}
+                      type="button"
+                      onClick={() => {
+                        if (selected) {
+                          setTargetGrades(targetGrades.filter((g) => g !== grade));
+                        } else {
+                          const next = [...targetGrades, grade].sort();
+                          setTargetGrades(next.length === maxGrade ? [] : next);
+                        }
+                      }}
+                      className={`px-2 py-1 rounded-md border text-[11px] font-bold cursor-pointer ${
+                        selected
+                          ? 'bg-indigo-600 text-white border-indigo-400'
+                          : 'bg-[#1a1a1a] text-slate-400 border-white/10'
+                      }`}
+                    >
+                      {grade}학년
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {statusMsg && (
+            <div className="text-xs font-bold text-rose-300 bg-rose-950/60 border border-rose-500/40 px-3 py-2 rounded-xl">
+              ⚠️ {statusMsg}
+            </div>
+          )}
+
+          <button
+            type="submit"
+            disabled={!queueYoutubeId || !trimmedQueueQr}
+            className="w-full py-4 px-4 bg-gradient-to-r from-amber-500 via-rose-600 to-purple-600 hover:brightness-110 disabled:opacity-40 text-white font-black rounded-xl text-sm flex items-center justify-center gap-2 shadow-[0_0_20px_rgba(225,29,72,0.35)] active:scale-95 cursor-pointer disabled:cursor-not-allowed transition-all"
+          >
+            <ListVideo size={18} />
+            <span>{`${targetClassLabel} 영상 → QR 연속(Queue) 전송`}</span>
+          </button>
+        </form>
+      ) : activeTab === 'link' ? (
         <form onSubmit={handleSubmitLink} className="space-y-4">
           <div className="space-y-2">
             <label className="text-xs font-bold text-slate-300 flex items-center gap-1.5">
@@ -913,18 +1244,62 @@ export const MediaSharePopupContent: React.FC<{
   };
   onAfterOpenBrowser?: () => void;
   onVideoPlayStart?: () => void;
+  onClosePopup?: () => void;
+  onSwitchToMedia?: (nextMedia: MediaSharePayload) => void;
   autoPlayYouTubeSeconds?: number;
-}> = ({ media, popupStyles, onAfterOpenBrowser, onVideoPlayStart, autoPlayYouTubeSeconds }) => {
+}> = ({
+  media,
+  popupStyles,
+  onAfterOpenBrowser,
+  onVideoPlayStart,
+  onClosePopup,
+  onSwitchToMedia,
+  autoPlayYouTubeSeconds,
+}) => {
   const [copied, setCopied] = useState(false);
   const [isYouTubePlaying, setIsYouTubePlaying] = useState(false);
   const [autoPlayCancelled, setAutoPlayCancelled] = useState(false);
   const onVideoPlayStartRef = useRef(onVideoPlayStart);
   onVideoPlayStartRef.current = onVideoPlayStart;
+  const onClosePopupRef = useRef(onClosePopup);
+  onClosePopupRef.current = onClosePopup;
+  const onSwitchToMediaRef = useRef(onSwitchToMedia);
+  onSwitchToMediaRef.current = onSwitchToMedia;
 
   const linkTarget = media.url ? normalizeShareUrl(media.url) : '';
   const youtubeId = linkTarget ? extractYouTubeVideoId(linkTarget) : null;
   const youtubeEmbedUrl = linkTarget ? buildYouTubeEmbedUrl(linkTarget) : null;
   const qrContent = media.qrValue || linkTarget;
+  const followUpQr = media.followUpQr;
+
+  const handleCloseVideoToMain = () => {
+    setIsYouTubePlaying(false);
+    if (onClosePopupRef.current) {
+      onClosePopupRef.current();
+    }
+  };
+
+  const handleJumpToFollowUpQr = () => {
+    setIsYouTubePlaying(false);
+    if (followUpQr && onSwitchToMediaRef.current) {
+      onSwitchToMediaRef.current({
+        type: 'qr',
+        qrValue: followUpQr.qrValue,
+        title: followUpQr.title || 'QR 코드를 스캔해 주세요',
+        ...(followUpQr.url ? { url: followUpQr.url } : {}),
+      });
+    } else if (onClosePopupRef.current) {
+      onClosePopupRef.current();
+    }
+  };
+
+  const handleYouTubeEnded = () => {
+    if (followUpQr && onSwitchToMediaRef.current) {
+      handleJumpToFollowUpQr();
+    } else {
+      handleCloseVideoToMain();
+    }
+  };
 
   const shouldAutoPlay =
     media.type === 'link' &&
@@ -1078,7 +1453,10 @@ export const MediaSharePopupContent: React.FC<{
             embedUrl={youtubeEmbedUrl}
             originalUrl={linkTarget}
             title={media.title}
-            onClose={() => setIsYouTubePlaying(false)}
+            hasFollowUpQr={Boolean(followUpQr)}
+            onCloseToMain={handleCloseVideoToMain}
+            onVideoEnded={handleYouTubeEnded}
+            onJumpToQr={followUpQr ? handleJumpToFollowUpQr : undefined}
           />
         )}
       </div>
@@ -1111,21 +1489,29 @@ export const MediaSharePopupContent: React.FC<{
 
       {/* 유튜브 도착 시 10초 자동 전체화면 재생 안내 배너 */}
       {youtubeEmbedUrl && autoPlayCountdown !== null && !autoPlayCancelled && !isYouTubePlaying && (
-        <div className="flex items-center justify-center gap-3 flex-wrap px-6 py-3 rounded-2xl bg-red-600 text-white shadow-xl animate-pulse">
-          <Clock size={20} />
-          <span className="text-lg font-black">
-            {autoPlayCountdown}초 후 전체화면으로 자동 재생됩니다!
-          </span>
-          <button
-            type="button"
-            onClick={() => {
-              setAutoPlayCancelled(true);
-              setAutoPlayCountdown(null);
-            }}
-            className="ml-1 px-3 py-1 rounded-xl bg-black/30 hover:bg-black/50 text-white text-xs font-bold border border-white/30 cursor-pointer transition-colors"
-          >
-            자동 재생 취소
-          </button>
+        <div className="flex flex-col items-center gap-2">
+          <div className="flex items-center justify-center gap-3 flex-wrap px-6 py-3 rounded-2xl bg-red-600 text-white shadow-xl animate-pulse">
+            <Clock size={20} />
+            <span className="text-lg font-black">
+              {autoPlayCountdown}초 후 전체화면으로 자동 재생됩니다!
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setAutoPlayCancelled(true);
+                setAutoPlayCountdown(null);
+              }}
+              className="ml-1 px-3 py-1 rounded-xl bg-black/30 hover:bg-black/50 text-white text-xs font-bold border border-white/30 cursor-pointer transition-colors"
+            >
+              자동 재생 취소
+            </button>
+          </div>
+          {followUpQr && (
+            <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-purple-100 border border-purple-300 text-purple-800 text-xs font-black">
+              <ListVideo size={14} />
+              <span>Queue 예약됨: 영상 종료 시 QR 코드 화면으로 자동 전환됩니다</span>
+            </div>
+          )}
         </div>
       )}
 
@@ -1261,7 +1647,10 @@ export const MediaSharePopupContent: React.FC<{
           embedUrl={youtubeEmbedUrl}
           originalUrl={linkTarget}
           title={media.title}
-          onClose={() => setIsYouTubePlaying(false)}
+          hasFollowUpQr={Boolean(followUpQr)}
+          onCloseToMain={handleCloseVideoToMain}
+          onVideoEnded={handleYouTubeEnded}
+          onJumpToQr={followUpQr ? handleJumpToFollowUpQr : undefined}
         />
       )}
     </div>

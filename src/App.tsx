@@ -3981,6 +3981,10 @@ ${joinedStrings}
         ? isGlobal
           ? '📱 QR 코드 화면을 전체 교실 전자칠판으로 전송했습니다!'
           : `📱 ${grade}학년 ${cls}반 전자칠판에 QR 코드 화면을 띄웠습니다!`
+        : media.followUpQr
+        ? isGlobal
+          ? '⏭️ 영상 → QR 연속(Queue)을 전체 교실 전자칠판으로 전송했습니다!'
+          : `⏭️ ${grade}학년 ${cls}반으로 영상 → QR 연속(Queue)을 전송했습니다!`
         : isGlobal
         ? '🔗 링크를 전체 교실 전자칠판으로 전송했습니다! 클릭하면 브라우저로 실행됩니다.'
         : `🔗 ${grade}학년 ${cls}반 전자칠판으로 링크를 전송했습니다! 클릭하면 브라우저로 실행됩니다.`;
@@ -7472,6 +7476,15 @@ ${joinedStrings}
                 popupStyles={popupStyles}
                 autoPlayYouTubeSeconds={10}
                 onVideoPlayStart={() => setCurrentAnnouncementDuration(0)}
+                onClosePopup={() => setIsPopupOpen(false)}
+                onSwitchToMedia={(nextMedia) => {
+                  setCurrentAnnouncementMedia(nextMedia);
+                  setCurrentAnnouncementColor('purple');
+                  setCurrentAnnouncementDuration(0);
+                  setAnnouncement(`[QR 코드] ${nextMedia.title || nextMedia.qrValue || ''}`.trim());
+                  setIsPopupOpen(true);
+                  playNeonAlertSound();
+                }}
               />
             ) : parsedCall ? (
               <div className="w-full space-y-8 relative z-10 py-4">
