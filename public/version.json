@@ -1,8 +1,8 @@
 {
-  "latestVersion": "v1.3.10",
-  "webBuild": "20261221-15",
-  "downloadUrlClass": "https://github.com/Jovad-T/SchoolCall/releases/download/v1.3.10/SchoolCallApp_Class_Setup_v1.3.10.exe",
-  "downloadUrlOffice": "https://github.com/Jovad-T/SchoolCall/releases/download/v1.3.10/SchoolCallApp_Office_Setup_v1.3.10.exe",
+  "latestVersion": "v1.3.11",
+  "webBuild": "20261223-01",
+  "downloadUrlClass": "https://github.com/Jovad-T/SchoolCall/releases/download/v1.3.11/SchoolCallApp_Class_Setup_v1.3.11.exe",
+  "downloadUrlOffice": "https://github.com/Jovad-T/SchoolCall/releases/download/v1.3.11/SchoolCallApp_Office_Setup_v1.3.11.exe",
   "downloadUrl": "https://github.com/Jovad-T/SchoolCall/releases/latest",
-  "releaseNotes": "급식 메뉴 글씨 크기·줄간격 자동 맞춤(스크롤 제거), 3D 과목 아이콘 및 귀여운 포스트잇, Windows 11 자동 업데이트 안정화, 파일 전송 포함"
+  "releaseNotes": "업데이트 시 실행 중인 기존 앱 자동 종료 후 무인 설치 완료(종료 확인 창 제거), 리모컨 라이트 모드, 타 학교 전용 Firebase 연결 및 그림 가이드 포함"
 }

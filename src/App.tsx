@@ -29,8 +29,8 @@ try {
   console.warn("Firebase 연결 실패:", e);
 }
 
-export const APP_VERSION = 'v1.3.10';
-export const WEB_BUILD_ID = '20261221-15';
+export const APP_VERSION = 'v1.3.11';
+export const WEB_BUILD_ID = '20261223-01';
 
 const AutoFitMealList: React.FC<{
   mealData: any;
@@ -492,7 +492,7 @@ export default function App() {
         try {
           e.preventDefault();
           const res = await ipc.invoke('trigger-auto-update');
-          if (res?.updated) return;
+          if (res?.updated || res?.reason === 'skipped' || res?.reason === 'up_to_date') return;
         } catch (err) {}
         window.open(updateAvailable.url, '_blank', 'noopener,noreferrer');
       }

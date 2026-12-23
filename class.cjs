@@ -487,25 +487,33 @@ async function checkAndAutoUpdateExe(forceCheck = false) {
     console.log(`[자동 업데이트] 다운로드 완료 (${buf.length} bytes). 무인 설치 후 자동 재실행합니다.`);
 
     const escapePs = (s) => String(s).replace(/'/g, "''");
+    const exeFileName = path.basename(process.execPath);
     const exeNameNoExt = path.basename(process.execPath, '.exe');
+    const installDir = path.dirname(process.execPath);
     const logPath = path.join(app.getPath('userData'), 'auto_update.log');
     const psExe = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
 
     const psScript = [
       `$log = '${escapePs(logPath)}'`,
+      `$exeFile = '${escapePs(exeFileName)}'`,
+      `$exeName = '${escapePs(exeNameNoExt)}'`,
+      `$installDir = '${escapePs(installDir)}'`,
       `Add-Content -LiteralPath $log -Value ("[" + (Get-Date -Format 's') + "] Start auto-update to ${escapePs(latestVersion)}")`,
-      'Start-Sleep -Seconds 2',
-      `for ($i = 0; $i -lt 10; $i++) {`,
-      `  if (-not (Get-Process -Name '${escapePs(exeNameNoExt)}' -ErrorAction SilentlyContinue)) { break }`,
-      `  Stop-Process -Name '${escapePs(exeNameNoExt)}' -Force -ErrorAction SilentlyContinue`,
+      'Start-Sleep -Seconds 1',
+      'for ($i = 0; $i -lt 20; $i++) {',
+      '  & taskkill.exe /F /T /IM $exeFile 2>$null | Out-Null',
+      '  Get-Process -Name $exeName -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue',
+      '  Get-CimInstance -ClassName Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($installDir, [System.StringComparison]::OrdinalIgnoreCase) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }',
+      '  $stillRunning = Get-Process -Name $exeName -ErrorAction SilentlyContinue',
+      '  if (-not $stillRunning) { break }',
       '  Start-Sleep -Milliseconds 500',
       '}',
       'Start-Sleep -Seconds 1',
       `Add-Content -LiteralPath $log -Value ("[" + (Get-Date -Format 's') + "] Running silent installer: ${escapePs(installerPath)}")`,
-      `$proc = Start-Process -FilePath '${escapePs(installerPath)}' -ArgumentList '/S' -Wait -PassThru`,
+      `$proc = Start-Process -FilePath '${escapePs(installerPath)}' -ArgumentList '--updated', '/S' -Wait -PassThru`,
       `Add-Content -LiteralPath $log -Value ("[" + (Get-Date -Format 's') + "] Installer exited with code: " + $proc.ExitCode)`,
       'Start-Sleep -Seconds 2',
-      `if (Test-Path -LiteralPath '${escapePs(process.execPath)}') {`,
+      `if ((Test-Path -LiteralPath '${escapePs(process.execPath)}') -and (-not (Get-Process -Name $exeName -ErrorAction SilentlyContinue))) {`,
       `  Add-Content -LiteralPath $log -Value ("[" + (Get-Date -Format 's') + "] Relaunching app")`,
       `  Start-Process -FilePath '${escapePs(process.execPath)}'`,
       '}',
@@ -534,8 +542,9 @@ async function checkAndAutoUpdateExe(forceCheck = false) {
 
     setTimeout(() => {
       try { if (tray) tray.destroy(); } catch (e) {}
+      try { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.destroy(); } catch (e) {}
       app.exit(0);
-    }, 600);
+    }, 500);
 
     return { updated: true, version: latestVersion };
   } catch (err) {
