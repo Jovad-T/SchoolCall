@@ -664,7 +664,8 @@ export interface MediaSharePanelProps {
 }
 
 function getDefaultScheduleTimeStr(addMinutes = 5): string {
-  const d = new Date(Date.now() + addMinutes * 60 * 1000);
+  // 초 단위 경계(:50~59초)에서 +1분 버튼 클릭 시 수 초 만에 만료되는 현상을 막기 위해 25초 여유 반영
+  const d = new Date(Date.now() + addMinutes * 60 * 1000 + 25 * 1000);
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 

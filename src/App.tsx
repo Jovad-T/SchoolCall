@@ -30,7 +30,7 @@ try {
 }
 
 export const APP_VERSION = 'v1.3.11';
-export const WEB_BUILD_ID = '20261223-01';
+export const WEB_BUILD_ID = '20261223-02';
 
 const AutoFitMealList: React.FC<{
   mealData: any;
@@ -2071,6 +2071,12 @@ export default function App() {
           return;
         }
 
+        // ⏰ 예약 송출 중복 방지: 이미 교실 타이머 또는 다른 경로로 실행한 예약 작업이면 무시
+        if (data.scheduledJobId && firedScheduledIdsRef.current.has(String(data.scheduledJobId))) {
+          setNotInitial();
+          return;
+        }
+
         // 학년별 전송 필터링 로직 추가
         if (data.targetGrades && Array.isArray(data.targetGrades)) {
           if (!data.targetGrades.includes(schoolConfig.currentGrade)) {
@@ -2166,6 +2172,9 @@ export default function App() {
             ? Number(data.duration)
             : (classPopupTimeouts[targetClassKey] !== undefined ? classPopupTimeouts[targetClassKey] : (schoolConfig.popupTimeout || 60));
           
+          if (data.scheduledJobId) {
+            firedScheduledIdsRef.current.add(String(data.scheduledJobId));
+          }
           setAnnouncement(incomingText);
           setCurrentAnnouncementMedia(incomingMedia);
           setIsPopupOpen(true);
@@ -2307,9 +2316,13 @@ export default function App() {
         }
         const schTime = Number(item.scheduledAt);
         const schDate = getTodayDateKey(new Date(schTime));
-        // 예약 시각이 2분 이상 지났거나 어제 날짜면 만료 처리
-        if (schDate !== todayKey || now - schTime > 2 * 60 * 1000) {
+        // 예약 시각이 5분 이상 지났거나 어제 날짜면 만료 처리 (PC 시계 오차 1~2분 여유 확보)
+        if (schDate !== todayKey || now - schTime > 5 * 60 * 1000) {
           expiredIds.push(id);
+          return;
+        }
+        // 이미 이 기기에서 실행 완료한 예약 항목은 대기 목록에서 숨김
+        if (firedScheduledIdsRef.current.has(id)) {
           return;
         }
         activeList.push({ ...item, id });
@@ -2368,84 +2381,152 @@ export default function App() {
     };
   }, [viewMode]);
 
-  // ⏰ 예약 시각 도달 시 전자칠판에서 자동 송출 실행 (리모컨이 꺼져 있어도 전자칠판이 직접 실행)
+  // ⏰ 예약 시각 도달 시 자동 송출 실행 (이중 엔진: 리모컨이 켜져 있으면 즉시 announcements로 송출 + 리모컨이 꺼져 있어도 교실 전자칠판이 직접 실행)
   useEffect(() => {
     if (scheduledBroadcasts.length === 0) return;
-    const now = Date.now();
     const myGrade = Number(schoolConfig.currentGrade || 0);
     const myClass = Number(schoolConfig.currentClass || 0);
     const myClassKey = `${myGrade}-${myClass}`;
 
-    scheduledBroadcasts.forEach((item) => {
-      if (now < item.scheduledAt) return;
+    const scheduleCleanupInFirebase = (jobId: string, delayMs = 120000) => {
+      // 모든 교실(시계 오차 포함)이 안전하게 수신할 수 있도록 2분 뒤 Firebase에서 정리
+      setTimeout(() => {
+        if (db) {
+          import('firebase/database')
+            .then(({ ref: dbRef, remove: dbRemove }) => {
+              dbRemove(dbRef(db, `scheduledBroadcasts/${jobId}`)).catch(() => {});
+            })
+            .catch(() => {});
+        }
+      }, delayMs);
+    };
+
+    const executeScheduledItem = (item: ScheduledBroadcastItem) => {
       if (firedScheduledIdsRef.current.has(item.id)) return;
+      const now = Date.now();
+      if (now < item.scheduledAt) return;
 
-      if (viewMode === 'classroom') {
+      if (viewMode === 'remote') {
+        // 🎯 리모컨이 열려 있으면 예약 시각 도달 즉시 announcements 경로로 실제 송출
+        // (교실 전자칠판이 트레이에 숨겨져 있거나 시계가 약간 느려도 실시간 WebSocket으로 즉시 팝업 실행!)
+        firedScheduledIdsRef.current.add(item.id);
+        setScheduledBroadcasts((prev) => prev.filter((x) => x.id !== item.id));
+        const livePayload = {
+          ...(item.payload || {}),
+          time: now,
+          scheduledJobId: item.id,
+        };
+        syncAnnouncement(item.targetPath, livePayload);
+        setSendSuccessMessage(`⏰ 예약 시각(${item.scheduledTimeLabel}) 도달! [${item.targetLabel}]으로 자동 송출했습니다.`);
+        setSendSuccessToast(true);
+        setTimeout(() => setSendSuccessToast(false), 4500);
+        scheduleCleanupInFirebase(item.id, 120000);
+      } else if (viewMode === 'classroom') {
+        const targetGradesNum = Array.isArray(item.targetGrades)
+          ? item.targetGrades.map(Number).filter((n) => !Number.isNaN(n))
+          : [];
         const matchesMe = item.isGlobal
-          ? !item.targetGrades || item.targetGrades.length === 0 || item.targetGrades.includes(myGrade)
-          : item.targetClassKey === myClassKey;
+          ? targetGradesNum.length === 0 || targetGradesNum.includes(myGrade)
+          : String(item.targetClassKey || '') === myClassKey;
 
-        if (matchesMe) {
-          firedScheduledIdsRef.current.add(item.id);
-          const p = item.payload || {};
-          const incomingMedia: MediaSharePayload | null =
-            p.media && (p.media.type === 'link' || p.media.type === 'qr' || p.media.type === 'file') ? p.media : null;
-          const dur = p.duration !== undefined && p.duration !== null ? Number(p.duration) : 0;
+        if (!matchesMe) return;
 
-          lastSyncTimeRef.current = now;
-          setAnnouncement(p.text || '');
-          setCurrentAnnouncementMedia(incomingMedia);
-          setCurrentAnnouncementColor(p.color || (incomingMedia?.type === 'qr' ? 'purple' : incomingMedia?.type === 'file' ? 'emerald' : 'rose'));
-          setCurrentAnnouncementDuration(dur);
-          setIsPopupOpen(true);
-          setIsExited(false);
-          playNeonAlertSound();
-          if (incomingMedia) {
-            speakAnnouncementText(
-              incomingMedia.type === 'file'
-                ? '예약된 수업 파일이 도착했습니다.'
-                : incomingMedia.type === 'qr'
-                ? '예약된 QR 코드가 화면에 도착했습니다.'
-                : '예약된 유튜브 링크가 도착했습니다.'
-            );
-          } else if (p.text) {
-            speakAnnouncementText(p.text);
-          }
+        firedScheduledIdsRef.current.add(item.id);
+        setScheduledBroadcasts((prev) => prev.filter((x) => x.id !== item.id));
+        const p = item.payload || {};
+        const incomingMedia: MediaSharePayload | null =
+          p.media && (p.media.type === 'link' || p.media.type === 'qr' || p.media.type === 'file') ? p.media : null;
+        const dur = p.duration !== undefined && p.duration !== null ? Number(p.duration) : 0;
+        const isForced = p.forcePopup !== false;
 
-          if ((window as any).electron?.ipcRenderer) {
-            (window as any).electron.ipcRenderer.send('trigger-my-call', {
-              timeout: dur,
-              isClassTime: false,
-            });
-          }
-
-          // 모든 대상 교실이 수신할 수 있도록 8초 후 Firebase 예약 항목 자동 정리
-          setTimeout(() => {
-            if (db) {
-              import('firebase/database')
-                .then(({ ref: dbRef, remove: dbRemove }) => {
-                  dbRemove(dbRef(db, `scheduledBroadcasts/${item.id}`)).catch(() => {});
-                })
-                .catch(() => {});
+        if (isClassTime() && !isForced && !schoolConfig.forcePopupDuringClass) {
+          setPendingAnnouncements((prev) => {
+            if (!prev.some((a) => a.id === item.id)) {
+              const updated = [
+                ...prev,
+                {
+                  id: item.id,
+                  text: p.text || '',
+                  time: now,
+                  duration: dur,
+                  color: p.color || (incomingMedia?.type === 'qr' ? 'purple' : incomingMedia?.type === 'file' ? 'emerald' : 'rose'),
+                  media: incomingMedia,
+                },
+              ];
+              try { localStorage.setItem('pending_announcements_queue', JSON.stringify(updated)); } catch (e) {}
+              return updated;
             }
-          }, 8000);
+            return prev;
+          });
+          scheduleCleanupInFirebase(item.id, 120000);
+          return;
         }
-      } else if (viewMode === 'remote') {
-        // 리모컨에서도 예약 시각이 8초 지나면 목록에서 정리
-        if (now - item.scheduledAt > 8000) {
-          firedScheduledIdsRef.current.add(item.id);
-          setScheduledBroadcasts((prev) => prev.filter((x) => x.id !== item.id));
-          if (db) {
-            import('firebase/database')
-              .then(({ ref: dbRef, remove: dbRemove }) => {
-                dbRemove(dbRef(db, `scheduledBroadcasts/${item.id}`)).catch(() => {});
-              })
-              .catch(() => {});
-          }
+
+        lastSyncTimeRef.current = now;
+        setAnnouncement(p.text || '');
+        setCurrentAnnouncementMedia(incomingMedia);
+        setCurrentAnnouncementColor(p.color || (incomingMedia?.type === 'qr' ? 'purple' : incomingMedia?.type === 'file' ? 'emerald' : 'rose'));
+        setCurrentAnnouncementDuration(dur);
+        setIsPopupOpen(true);
+        setIsExited(false);
+        playNeonAlertSound();
+        if (incomingMedia) {
+          speakAnnouncementText(
+            incomingMedia.type === 'file'
+              ? '예약된 수업 파일이 도착했습니다.'
+              : incomingMedia.type === 'qr'
+              ? '예약된 QR 코드가 화면에 도착했습니다.'
+              : '예약된 유튜브 링크가 도착했습니다.'
+          );
+        } else if (p.text) {
+          speakAnnouncementText(p.text);
         }
+
+        if ((window as any).electron?.ipcRenderer) {
+          (window as any).electron.ipcRenderer.send('trigger-my-call', {
+            timeout: dur,
+            isClassTime: false,
+          });
+        }
+
+        scheduleCleanupInFirebase(item.id, 120000);
+      }
+    };
+
+    // 1) 이미 도달한 예약 항목 즉시 실행 + 정확한 시각에 깨어나는 개별 타이머 등록
+    const now = Date.now();
+    const pendingTimers: ReturnType<typeof setTimeout>[] = [];
+    scheduledBroadcasts.forEach((item) => {
+      if (firedScheduledIdsRef.current.has(item.id)) return;
+      const delay = item.scheduledAt - now;
+      if (delay <= 0) {
+        executeScheduledItem(item);
+      } else if (delay < 24 * 60 * 60 * 1000) {
+        const t = setTimeout(() => executeScheduledItem(item), delay + 50);
+        pendingTimers.push(t);
       }
     });
-  }, [currentTime, scheduledBroadcasts, viewMode, schoolConfig.currentGrade, schoolConfig.currentClass]);
+
+    // 2) 1초 주기 백업 체크 + 백그라운드 탭/창이 다시 활성화될 때 놓친 예약 항목 즉시 복구 실행
+    const handleWakeCheck = () => {
+      const checkNow = Date.now();
+      scheduledBroadcasts.forEach((item) => {
+        if (!firedScheduledIdsRef.current.has(item.id) && checkNow >= item.scheduledAt) {
+          executeScheduledItem(item);
+        }
+      });
+    };
+    const backupInterval = setInterval(handleWakeCheck, 1000);
+    window.addEventListener('focus', handleWakeCheck);
+    document.addEventListener('visibilitychange', handleWakeCheck);
+
+    return () => {
+      pendingTimers.forEach((t) => clearTimeout(t));
+      clearInterval(backupInterval);
+      window.removeEventListener('focus', handleWakeCheck);
+      document.removeEventListener('visibilitychange', handleWakeCheck);
+    };
+  }, [scheduledBroadcasts, viewMode, schoolConfig.currentGrade, schoolConfig.currentClass, schoolConfig.forcePopupDuringClass, dailySchedule]);
 
   useEffect(() => {
     const canPopupNow = !isClassTime() || schoolConfig.forcePopupDuringClass;
@@ -4258,8 +4339,9 @@ ${joinedStrings}
   };
 
   const handleFireScheduledNow = (item: ScheduledBroadcastItem) => {
+    firedScheduledIdsRef.current.add(item.id);
     handleCancelScheduledBroadcast(item.id);
-    const livePayload = { ...item.payload, time: Date.now() };
+    const livePayload = { ...item.payload, time: Date.now(), scheduledJobId: item.id };
     syncAnnouncement(item.targetPath, livePayload);
     setSendSuccessMessage(`⚡ 예약 항목을 지금 바로 [${item.targetLabel}]으로 송출했습니다!`);
     setSendSuccessToast(true);
@@ -4327,7 +4409,7 @@ ${joinedStrings}
           targetGrades: isGlobal && targetGrades.length > 0 ? targetGrades : null,
           isGlobal,
           targetLabel,
-          payload,
+          payload: { ...payload, scheduledJobId: jobId },
           createdAt: nowTime,
         })
       );
@@ -4343,6 +4425,9 @@ ${joinedStrings}
           .then(({ ref: dbRef, set: dbSet }) => {
             dbSet(dbRef(db, `scheduledBroadcasts/${jobId}`), item).catch((err) => {
               console.warn('Firebase scheduledBroadcasts save warning:', err?.message);
+              setSendSuccessMessage(`⚠️ 예약 저장 오류: ${err?.message || 'Firebase 연결을 확인해 주세요.'}`);
+              setSendSuccessToast(true);
+              setTimeout(() => setSendSuccessToast(false), 5000);
             });
           })
           .catch(() => {});
@@ -8063,6 +8148,7 @@ ${joinedStrings}
 
             {currentAnnouncementMedia ? (
               <MediaSharePopupContent
+                key={`${lastSyncTimeRef.current}-${currentAnnouncementMedia.type}-${currentAnnouncementMedia.url || currentAnnouncementMedia.qrValue || currentAnnouncementMedia.fileId || ''}`}
                 media={currentAnnouncementMedia}
                 popupStyles={popupStyles}
                 firebaseDb={db}
